@@ -35,6 +35,8 @@ DEFAULT_PORT = 53320
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "zeiger"
 PID_FILE = STATE_DIR / "zeiger.pid"
 LOG_FILE = STATE_DIR / "zeiger.log"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "zeiger"
+FIREWALL_STATE_FILE = CONFIG_DIR / "state.json"
 
 
 # --------------------------------------------------------------------------
@@ -543,34 +545,166 @@ def serve(host: str, port: int, token: str) -> None:
         backend.close()
 
 
-def firewall_hint(port: int) -> None:
-    """If ufw is active it silently drops inbound LAN traffic to new ports
-    (AirPad hit the same wall and documents `ufw allow`). We cannot read
-    ufw rules without root, so just warn with the exact fix."""
+# --------------------------------------------------------------------------
+# Firewall: never silently, one explicit yes (like the Windows popup).
+# AirPad hit the same wall: ufw silently drops inbound LAN traffic to a new
+# port, with no popup. So on first run we detect an active firewall, check
+# whether our port is already allowed, and ask once in the terminal.
+# The answer is remembered in ~/.config/zeiger/state.json so we never nag.
+# --------------------------------------------------------------------------
+
+def _load_firewall_state() -> dict:
     try:
-        active = subprocess.run(
-            ["systemctl", "is-active", "ufw"],
+        return json.loads(FIREWALL_STATE_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_firewall_state(state: dict) -> None:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        FIREWALL_STATE_FILE.write_text(json.dumps(state, indent=2) + "\n")
+    except OSError:
+        pass  # remembering is best-effort; never block startup on it
+
+
+def _service_active(name: str) -> bool:
+    try:
+        return subprocess.run(
+            ["systemctl", "is-active", name],
             capture_output=True, text=True, timeout=3,
         ).stdout.strip() == "active"
     except Exception:
-        active = False
-    if active:
-        print(f"  note: ufw firewall is active. If the phone cannot open "
-              f"the page, allow the port once:\n"
-              f"    sudo ufw allow {port}/tcp\n", flush=True)
+        return False
+
+
+def _ufw_port_allowed(port: int) -> bool | None:
+    """True/False if we can tell without root, None if we cannot.
+    /etc/ufw/user.rules is world-readable on stock Ubuntu/Arch installs."""
+    try:
+        rules = Path("/etc/ufw/user.rules").read_text()
+    except OSError:
+        return None
+    needle = f"--dport {port} "
+    for line in rules.splitlines():
+        if needle in line and "-p tcp" in line and "ACCEPT" in line:
+            return True
+    return False
+
+
+def _firewalld_port_allowed(port: int) -> bool | None:
+    if not shutil.which("firewall-cmd"):
+        return None
+    try:
+        rc = subprocess.run(
+            ["firewall-cmd", f"--query-port={port}/tcp"],
+            capture_output=True, timeout=3,
+        ).returncode
+        return rc == 0
+    except Exception:
+        return None
+
+
+def _detect_firewall(port: int) -> tuple[str, str, bool | None] | None:
+    """Return (manager, allow-command, port-already-allowed?) or None."""
+    if sys.platform.startswith("linux"):
+        if shutil.which("ufw") and _service_active("ufw"):
+            return "ufw", f"sudo ufw allow {port}/tcp", _ufw_port_allowed(port)
+        if shutil.which("firewall-cmd") and _service_active("firewalld"):
+            cmd = (f"sudo firewall-cmd --permanent --add-port={port}/tcp "
+                   f"&& sudo firewall-cmd --reload")
+            return "firewalld", cmd, _firewalld_port_allowed(port)
+        return None
+    if sys.platform == "win32":
+        # Stub: the installer will add this rule; until then, print it.
+        # (Windows itself also pops its own "allow on Private network"
+        # dialog the first time a new program listens.)
+        cmd = ("netsh advfirewall firewall add rule name=\"zeiger\" "
+               f"dir=in action=allow protocol=TCP localport={port} "
+               "profile=private  (run as administrator)")
+        return "windows", cmd, None
+    if sys.platform == "darwin":
+        # Stub: macOS asks per-app on first listen; nothing to pre-open.
+        return "macos", "", None
+    return None
+
+
+def ensure_firewall(port: int, no_prompt: bool = False) -> None:
+    """First-run firewall consent. Never changes rules silently."""
+    if no_prompt or os.environ.get("ZEIGER_NO_FIREWALL_PROMPT"):
+        return
+    detected = _detect_firewall(port)
+    if detected is None:
+        return
+    manager, allow_cmd, already_allowed = detected
+    state = _load_firewall_state()
+    record = state.get("firewall", {})
+    same_port = record.get("port") == port
+
+    if already_allowed:
+        if not (same_port and record.get("status") == "allowed"):
+            state["firewall"] = {"status": "allowed", "port": port,
+                                 "manager": manager, "prompted": False}
+            _save_firewall_state(state)
+        return
+    if same_port and record.get("status") == "allowed" and already_allowed is None:
+        return  # user said yes before; we just cannot re-verify unprivileged
+    if same_port and record.get("status") == "declined":
+        print(f"  note: {manager} may block port {port}/tcp (you declined "
+              f"before). To allow it: {allow_cmd}", flush=True)
+        return
+    if manager == "macos":
+        print("  note: macOS may ask to allow incoming connections for "
+              "zeiger — say Allow.", flush=True)
+        return
+    if manager == "windows":
+        print(f"  note: if the phone cannot connect, allow zeiger through "
+              f"Windows Firewall (Private network), or run:\n    {allow_cmd}",
+              flush=True)
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Non-interactive: never prompt, never record a decline — just
+        # print the exact command so a human (or a log reader) can run it.
+        print(f"  note: {manager} firewall is active and port {port}/tcp "
+              f"may be blocked. Allow it once:\n    {allow_cmd}", flush=True)
+        return
+    print(f"zeiger needs port {port}/tcp open on your LAN so your phone "
+          f"can connect ({manager} is active).")
+    try:
+        answer = input(f"Allow it? This runs: {allow_cmd}  [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+        print()
+    if answer not in ("y", "yes"):
+        state["firewall"] = {"status": "declined", "port": port,
+                             "manager": manager, "prompted": True}
+        _save_firewall_state(state)
+        print(f"  ok, not changing anything. If the phone cannot open the "
+              f"page, run:\n    {allow_cmd}", flush=True)
+        return
+    # Explicit yes: run it in this terminal so sudo can ask Kaf directly.
+    rc = subprocess.run(allow_cmd, shell=True).returncode
+    if rc == 0:
+        state["firewall"] = {"status": "allowed", "port": port,
+                             "manager": manager, "prompted": True}
+        _save_firewall_state(state)
+        print(f"  port {port}/tcp allowed. Won't ask again.", flush=True)
+    else:
+        print(f"  that did not go through (exit {rc}). You can run it "
+              f"yourself anytime:\n    {allow_cmd}", flush=True)
 
 
 def cmd_start(args) -> int:
     if (pid := running_pid()) is not None:
         print(f"zeiger already running (pid {pid}). `zeiger stop` first.")
         return 1
+    ensure_firewall(args.port, no_prompt=args.no_firewall_prompt)
     token = args.token or secrets.token_urlsafe(16)
     url = f"http://{lan_ip()}:{args.port}/?t={token}"
     print(f"zeiger {VERSION} — scan with your phone (same Wi-Fi):\n", flush=True)
     if not args.no_qr:
         print_qr(url)
     print(f"\n  {url}\n", flush=True)
-    firewall_hint(args.port)
     if args.foreground:
         print("foreground mode — Ctrl+C to stop")
         serve(args.host, args.port, token)
@@ -632,6 +766,9 @@ def main(argv=None) -> int:
     start.add_argument("--foreground", action="store_true",
                        help="do not background; Ctrl+C to stop")
     start.add_argument("--no-qr", action="store_true")
+    start.add_argument("--no-firewall-prompt", action="store_true",
+                       help="never ask about opening the firewall port "
+                            "(also: ZEIGER_NO_FIREWALL_PROMPT=1)")
     sub.add_parser("stop", help="stop the background server")
     sub.add_parser("status", help="is it running?")
     args = parser.parse_args(argv)

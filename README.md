@@ -53,15 +53,44 @@ whole user interface on the PC is one command and a QR code. Tray GUIs suck.
 ## Firewall (phone can't open the page?)
 
 Same wall AirPad hit: a host firewall silently drops inbound LAN traffic
-to a new port. zeiger prints a reminder at startup when it detects ufw.
-Allow the port once:
+to a new port. Windows at least pops up "allow on Private network?" once;
+Linux ufw says nothing. So zeiger asks itself — **never silently, one
+explicit yes**:
+
+On first run, if zeiger detects an active firewall (ufw or firewalld)
+and its port is not already allowed, it asks in the terminal:
+
+```
+zeiger needs port 53320/tcp open on your LAN so your phone can connect (ufw is active).
+Allow it? This runs: sudo ufw allow 53320/tcp  [y/N]
+```
+
+- **Yes** → it runs that command right there (sudo asks for your password
+  in your terminal), remembers the answer in
+  `~/.config/zeiger/state.json`, and never asks again.
+- **No** → nothing is changed, the decline is remembered too, and zeiger
+  just prints the command in case you change your mind.
+- **Non-interactive** (no tty: systemd, scripts, SSH pipes) → it never
+  prompts and never records a decline; it only prints the exact command.
+- Skip the whole thing with `--no-firewall-prompt` or
+  `ZEIGER_NO_FIREWALL_PROMPT=1`.
+
+Manual equivalents, if you prefer doing it yourself:
 
 ```sh
 # Linux (UFW)
 sudo ufw allow 53320/tcp
 
-# Windows (PowerShell, admin) — allow on Private network
-New-NetFirewallRule -DisplayName "zeiger" -Direction Inbound -Protocol TCP -LocalPort 53320 -Action Allow
+# Linux (firewalld)
+sudo firewall-cmd --permanent --add-port=53320/tcp && sudo firewall-cmd --reload
+
+# Windows (PowerShell, admin) — allow on Private network.
+# (The future installer will add this rule for you; Windows also shows
+# its own allow dialog the first time zeiger listens.)
+New-NetFirewallRule -DisplayName "zeiger" -Direction Inbound -Protocol TCP -LocalPort 53320 -Action Allow -Profile Private
+
+# macOS: no rule to pre-open; say Allow if macOS asks about incoming
+# connections for zeiger.
 ```
 
 Also make sure the phone is on the same Wi-Fi (not mobile data, no
