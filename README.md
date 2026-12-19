@@ -50,6 +50,23 @@ whole user interface on the PC is one command and a QR code. Tray GUIs suck.
 - **Phone UI**: one self-contained page, OLED black, touch trackpad +
   buttons + text send + clipboard bridge.
 
+## Firewall (phone can't open the page?)
+
+Same wall AirPad hit: a host firewall silently drops inbound LAN traffic
+to a new port. zeiger prints a reminder at startup when it detects ufw.
+Allow the port once:
+
+```sh
+# Linux (UFW)
+sudo ufw allow 53320/tcp
+
+# Windows (PowerShell, admin) — allow on Private network
+New-NetFirewallRule -DisplayName "zeiger" -Direction Inbound -Protocol TCP -LocalPort 53320 -Action Allow
+```
+
+Also make sure the phone is on the same Wi-Fi (not mobile data, no
+AP/client isolation on the router).
+
 ## Install (prototype)
 
 ```sh

@@ -543,6 +543,23 @@ def serve(host: str, port: int, token: str) -> None:
         backend.close()
 
 
+def firewall_hint(port: int) -> None:
+    """If ufw is active it silently drops inbound LAN traffic to new ports
+    (AirPad hit the same wall and documents `ufw allow`). We cannot read
+    ufw rules without root, so just warn with the exact fix."""
+    try:
+        active = subprocess.run(
+            ["systemctl", "is-active", "ufw"],
+            capture_output=True, text=True, timeout=3,
+        ).stdout.strip() == "active"
+    except Exception:
+        active = False
+    if active:
+        print(f"  note: ufw firewall is active. If the phone cannot open "
+              f"the page, allow the port once:\n"
+              f"    sudo ufw allow {port}/tcp\n", flush=True)
+
+
 def cmd_start(args) -> int:
     if (pid := running_pid()) is not None:
         print(f"zeiger already running (pid {pid}). `zeiger stop` first.")
@@ -553,6 +570,7 @@ def cmd_start(args) -> int:
     if not args.no_qr:
         print_qr(url)
     print(f"\n  {url}\n", flush=True)
+    firewall_hint(args.port)
     if args.foreground:
         print("foreground mode — Ctrl+C to stop")
         serve(args.host, args.port, token)
