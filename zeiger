@@ -1,0 +1,3 @@
+#!/bin/sh
+# zeiger launcher — run the single-file server next to this script.
+exec python3 "$(dirname "$0")/zeiger.py" "$@"
