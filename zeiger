@@ -1,3 +1,5 @@
 #!/bin/sh
 # zeiger launcher — run the single-file server next to this script.
-exec python3 "$(dirname "$0")/zeiger.py" "$@"
+# Resolve symlinks so `zeiger` works from ~/.local/bin (or anywhere on PATH).
+SELF=$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")
+exec python3 "$(dirname "$SELF")/zeiger.py" "$@"
