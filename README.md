@@ -125,6 +125,18 @@ One file, nothing else to install. Put it somewhere on your `PATH` as
 install -m755 zeiger-linux-x86_64 ~/.local/bin/zeiger
 ```
 
+### macOS (Homebrew)
+
+```sh
+brew tap frsaghna/zeiger
+brew install zeiger
+zeiger
+```
+
+Tap: [frsaghna/homebrew-zeiger](https://github.com/frsaghna/homebrew-zeiger).
+Installs the release binary as bare `zeiger` on your `PATH`. macOS wants
+the Accessibility permission below for input injection.
+
 ### Arch Linux (AUR)
 
 Beta binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
