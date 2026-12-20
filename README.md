@@ -72,7 +72,8 @@ Tray GUIs suck.
   side buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
   one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
-  Ctrl+Alt+T), F1–F12, and stream-only typing: type on the phone keyboard
+  Ctrl+Alt+T — with the macos preset selected these become Cmd+C/V/X/Z/A/S/F/W,
+  Cmd+Tab, Cmd+Space Spotlight, Mission Control, Cmd+Q), F1–F12, and stream-only typing: type on the phone keyboard
   (emoji included) and watch it land on the PC live. Enter is a raw Enter key, not send. Tap the chat-style input field and the phone keyboard spawns the standard way.
   The phone keyboard's backspace keeps deleting on
   the PC even when the phone field is already empty.
@@ -207,7 +208,7 @@ the Python version, so swapping binaries keeps your answer.
 | `left` / `right` buttons, `back` / `mid` / `forward` under them | Tap to click, hold to keep held (`back`/`forward` = mouse side buttons, `BTN_SIDE` / `BTN_EXTRA`, XBUTTON1/2 on Windows) |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
 | MOUSE tab | `left`/`right` on top, `back`/`mid`/`forward` under them, sticky modifiers, navigation keys |
-| KEYS tab | Shortcuts, F1–F12, navigation |
+| KEYS tab | Shortcuts (Cmd set when the macos preset is selected), F1–F12, navigation |
 | Input bar (always visible) | Tap to spawn the phone keyboard; typing streams to the PC live, Enter is a raw Enter key |
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |

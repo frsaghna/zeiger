@@ -121,7 +121,7 @@ pub const PAGE: &str = r##"<!doctype html>
 </section>
 
 <section id="keysTab" class="tab">
-  <h3>SHORTCUTS</h3>
+  <h3 id="shortcutsTitle">SHORTCUTS</h3>
   <div class="grid" id="shortcuts"></div>
   <h3>FUNCTION KEYS</h3>
   <div class="grid6" id="fkeys"></div>
@@ -488,10 +488,25 @@ const NAV = [["esc","esc"],["tab","tab"],["bksp","backspace"],["enter","enter"],
              ["←","left"],["↑","up"],["↓","down"],["→","right"]];
 keyGrid($("navKeys"), NAV);
 keyGrid($("navKeys2"), NAV.concat([["home","home"],["end","end"],["pgup","pageup"],["pgdn","pagedown"]]));
-keyGrid($("shortcuts"), [
+// Shortcut grid follows the desktop preset: macos gets Cmd combos
+// ("super" is Command there), every other preset keeps the generic
+// Ctrl set. Re-rendered when the SET preset cycles.
+const SHORTCUTS_GENERIC = [
   ["ctrl+c","ctrl+c"],["ctrl+v","ctrl+v"],["ctrl+x","ctrl+x"],["ctrl+z","ctrl+z"],
   ["ctrl+a","ctrl+a"],["ctrl+s","ctrl+s"],["ctrl+f","ctrl+f"],["ctrl+w","ctrl+w"],
-  ["alt+tab","alt+tab"],["alt+f4","alt+f4"],["super+d","super+d"],["ctrl+alt+t","ctrl+alt+t"]]);
+  ["alt+tab","alt+tab"],["alt+f4","alt+f4"],["super+d","super+d"],["ctrl+alt+t","ctrl+alt+t"]];
+const SHORTCUTS_MAC = [
+  ["cmd+c","super+c"],["cmd+v","super+v"],["cmd+x","super+x"],["cmd+z","super+z"],
+  ["cmd+a","super+a"],["cmd+s","super+s"],["cmd+f","super+f"],["cmd+w","super+w"],
+  ["cmd+tab","super+tab"],["cmd+space","super+space"],
+  ["mission","ctrl+up"],["cmd+q","super+q"]];
+function renderShortcuts(){
+  const mac = S.threePreset === "macos";
+  $("shortcuts").innerHTML = "";
+  $("shortcutsTitle").textContent = mac ? "SHORTCUTS — MAC" : "SHORTCUTS";
+  keyGrid($("shortcuts"), mac ? SHORTCUTS_MAC : SHORTCUTS_GENERIC);
+}
+renderShortcuts();
 keyGrid($("fkeys"), Array.from({length:12}, (_,i) => ["f"+(i+1), "f"+(i+1)]));
 
 // ---------- media ----------
@@ -669,7 +684,7 @@ toggleBtn("setScrollInertia", "scrollInertia");
   const paint = () => { el.textContent = S.threePreset;
     el.classList.toggle("on", S.threePreset !== "none"); };
   el.onclick = () => { S.threePreset = order[(order.indexOf(S.threePreset) + 1) % order.length];
-    S.three = S.threePreset !== "none"; saveS(); paint(); buzz(); };
+    S.three = S.threePreset !== "none"; saveS(); paint(); renderShortcuts(); buzz(); };
   paint();
 }
 toggleBtn("setHaptics", "haptics");
