@@ -18,7 +18,6 @@ mod page;
 mod paths;
 mod qr;
 mod server;
-mod typing;
 mod ws;
 
 use std::env;
@@ -49,11 +48,6 @@ start options:
   --no-qr               print only the URL, no QR
   --no-firewall-prompt  never ask about opening the firewall port
                         (also: ZEIGER_NO_FIREWALL_PROMPT=1)
-  --auto-keyboard       pop the phone keyboard when a terminal/
-                        editor/launcher is focused on the PC
-                        (default on; Hyprland heuristic, no-op
-                        elsewhere; also ZEIGER_AUTO_KEYBOARD=1)
-  --no-auto-keyboard    never do that (also ZEIGER_AUTO_KEYBOARD=0)
 
   --version             print version
   -h, --help            print this help
@@ -67,7 +61,6 @@ struct StartArgs {
     foreground: bool,
     no_qr: bool,
     no_firewall_prompt: bool,
-    auto_keyboard: bool,
 }
 
 impl Default for StartArgs {
@@ -79,12 +72,6 @@ impl Default for StartArgs {
             foreground: false,
             no_qr: false,
             no_firewall_prompt: false,
-            // On by default, but feature-detected: only Hyprland
-            // IPC produces typing events; everywhere else no-op.
-            auto_keyboard: !matches!(
-                env::var("ZEIGER_AUTO_KEYBOARD").as_deref(),
-                Ok("0") | Ok("false") | Ok("no")
-            ),
         }
     }
 }
@@ -134,8 +121,6 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
         "--foreground",
         "--no-qr",
         "--no-firewall-prompt",
-        "--auto-keyboard",
-        "--no-auto-keyboard",
         "--help",
     ];
     let mut args = StartArgs::default();
@@ -188,8 +173,6 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
             "--foreground" => args.foreground = true,
             "--no-qr" => args.no_qr = true,
             "--no-firewall-prompt" => args.no_firewall_prompt = true,
-            "--auto-keyboard" => args.auto_keyboard = true,
-            "--no-auto-keyboard" => args.auto_keyboard = false,
             _ => unreachable!(),
         }
         i += 1;
@@ -329,7 +312,7 @@ fn write_pid_file() {
 }
 
 fn serve_and_cleanup(args: &StartArgs, token: String, write_pid: bool) -> i32 {
-    let result = server::serve(&args.host, args.port, token, args.auto_keyboard, || {
+    let result = server::serve(&args.host, args.port, token, || {
         if write_pid {
             write_pid_file();
         }
@@ -474,11 +457,6 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
             "--foreground",
             "--no-qr",
             "--no-firewall-prompt",
-            if args.auto_keyboard {
-                "--auto-keyboard"
-            } else {
-                "--no-auto-keyboard"
-            },
             "--host",
             &args.host,
             "--port",

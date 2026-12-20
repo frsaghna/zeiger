@@ -129,8 +129,8 @@ pub fn write_text(writer: &Mutex<TcpStream>, text: &str) -> io::Result<()> {
     write_frame(writer, 0x1, text.as_bytes())
 }
 
-/// One lock per frame: acks, pongs and server broadcasts (typing
-/// mode) share the socket and must never interleave mid-frame.
+/// One lock per frame: acks and pongs share the socket and must
+/// never interleave mid-frame.
 fn write_frame(writer: &Mutex<TcpStream>, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut head = Vec::with_capacity(10);
     head.push(0x80 | opcode);

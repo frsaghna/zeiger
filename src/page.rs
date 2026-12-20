@@ -70,8 +70,6 @@ pub const PAGE: &str = r##"<!doctype html>
         border-radius:999px;padding:12px 16px;font:inherit;font-size:15px;outline:none}
   #text:focus{border-color:var(--dim)}
   @media (max-height:480px){#padHint{display:none}}
-  #kbToggle{flex:0 0 48px;border-radius:999px;font-size:18px}
-  #kbToggle.on{background:var(--active);color:var(--onactive)}
   #sendEnter{flex:0 0 48px;border-radius:999px;background:var(--active);color:var(--onactive);
              font-size:17px;padding:0}
 </style></head><body>
@@ -102,8 +100,6 @@ pub const PAGE: &str = r##"<!doctype html>
 </section>
 
 <section id="keysTab" class="tab">
-  <h3>TEXT</h3>
-  <div class="row"><button id="kbToggle2">keyboard</button></div>
   <h3>SHORTCUTS</h3>
   <div class="grid" id="shortcuts"></div>
   <h3>FUNCTION KEYS</h3>
@@ -144,14 +140,12 @@ pub const PAGE: &str = r##"<!doctype html>
   <div class="set"><span>haptic feedback</span><button id="setHaptics"></button></div>
   <div class="set"><span>keep screen on</span><button id="setWake"></button></div>
   <div class="set"><span>light theme</span><button id="setTheme"></button></div>
-  <div class="set"><span>auto keyboard (typing mode)</span><button id="setAutoKb"></button></div>
   <h3>ABOUT</h3>
   <div class="set"><span id="about">zeiger</span></div>
 </section>
 
 <div id="status"></div>
 <div id="inputBar">
-  <button id="kbToggle" aria-label="toggle keyboard">⌨</button>
   <input id="text" placeholder="type to PC…" autocomplete="off" enterkeyhint="enter">
   <button id="sendEnter" aria-label="enter">↵</button>
 </div>
@@ -163,7 +157,7 @@ const $ = id => document.getElementById(id);
 
 // ---------- settings (AirPad SettingsScreen, web edition) ----------
 const S = Object.assign(
-  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false, autoKb:true},
+  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false},
   // v2: the natural-scroll sign was inverted in v1, so a stored
   // toggle would preserve the old felt direction. Fresh defaults
   // (natural on) apply once; settings re-save under the new key.
@@ -193,8 +187,7 @@ function connectWs(){
   sock.onmessage = e => {
     try {
       const d = JSON.parse(e.data);
-      if (d.type === "typing") handleTyping(d);
-      else if (!d.ok) status.textContent = d.error || "event failed";
+      if (!d.ok) status.textContent = d.error || "event failed";
     } catch(err) {}
   };
   // onerror is always followed by onclose; retry only there,
@@ -388,47 +381,9 @@ function streamSeed() {   // (re)plant sentinel, keep streamed text
   text.value = SENTINEL + v; lastStream = v;
 }
 function streamClear() { text.value = SENTINEL; lastStream = ""; }
-// Keyboard spawn: browsers only open the virtual keyboard when
-// focus() runs inside a user gesture (tap). No gesture, no
-// keyboard -- programmatic focus on load is ignored. So: a ⌨
-// button (and tapping the input itself) is the gesture; tapping
-// again blurs to dismiss. Pad taps deliberately do NOT focus:
-// keyboard would shrink the pad mid-aim.
-let autoOpenedKb = false;
-function toggleKeyboard() {
-  autoOpenedKb = false; // manual control wins over typing mode
-  if (document.activeElement === text) text.blur();
-  else text.focus();
-}
-// Auto-keyboard: PC says a terminal/editor/launcher is focused
-// (Hyprland heuristic, server-side). Best effort spawn: focus()
-// outside a user gesture usually does NOT open Gboard, and
-// navigator.virtualKeyboard is secure-context only (zeiger is
-// plain HTTP on LAN, so usually absent). If the keyboard does
-// not appear, say so and the ⌨ tap still works -- one click,
-// same as before, never worse.
-function handleTyping(d) {
-  if (!S.autoKb) return;
-  if (d.on) {
-    autoOpenedKb = true;
-    try { text.focus({preventScroll:true}); } catch(e) { text.focus(); }
-    try { navigator.virtualKeyboard?.show(); } catch(e) {}
-    status.textContent = "typing mode" + (d.class ? " (" + d.class + ")" : "");
-    setTimeout(() => {
-      const kbOpen = window.visualViewport &&
-        visualViewport.height < window.innerHeight * 0.75;
-      if (autoOpenedKb && !kbOpen)
-        status.textContent = "typing mode — tap ⌨ if keyboard didn't open";
-    }, 700);
-  } else if (autoOpenedKb) {
-    autoOpenedKb = false;
-    if (document.activeElement === text) text.blur();
-  }
-}
-$("kbToggle").onclick = toggleKeyboard;
-$("kbToggle2").onclick = toggleKeyboard;
-text.addEventListener("focus", () => $("kbToggle").classList.add("on"));
-text.addEventListener("blur", () => $("kbToggle").classList.remove("on"));
+// Keyboard spawn is the standard one: tap the chat-style input
+// field and the OS virtual keyboard opens. No button, no
+// auto-spawn heuristic -- same on every platform.
 streamSeed();
 text.addEventListener("input", () => {
   if (!text.value.startsWith(SENTINEL)) {
@@ -537,7 +492,6 @@ async function applyWake(){
 }
 toggleBtn("setWake", "wake", applyWake);
 toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.light));
-toggleBtn("setAutoKb", "autoKb");
 
 // ---------- touchpad gestures ----------
 // Cursor: acceleration + sub-pixel, NO inertia. Scroll: inertia yes.
