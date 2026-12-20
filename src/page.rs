@@ -70,6 +70,8 @@ pub const PAGE: &str = r##"<!doctype html>
         border-radius:999px;padding:12px 16px;font:inherit;font-size:15px;outline:none}
   #text:focus{border-color:var(--dim)}
   @media (max-height:480px){#padHint{display:none}}
+  #kbToggle{flex:0 0 48px;border-radius:999px;font-size:18px}
+  #kbToggle.on{background:var(--active);color:var(--onactive)}
   #sendEnter{flex:0 0 48px;border-radius:999px;background:var(--active);color:var(--onactive);
              font-size:17px;padding:0}
 </style></head><body>
@@ -101,10 +103,7 @@ pub const PAGE: &str = r##"<!doctype html>
 
 <section id="keysTab" class="tab">
   <h3>TEXT</h3>
-  <div class="row">
-    <button id="streamToggle">stream: off</button>
-    <button id="sendText">send, no enter</button>
-  </div>
+  <div class="row"><button id="kbToggle2">keyboard</button></div>
   <h3>SHORTCUTS</h3>
   <div class="grid" id="shortcuts"></div>
   <h3>FUNCTION KEYS</h3>
@@ -151,8 +150,9 @@ pub const PAGE: &str = r##"<!doctype html>
 
 <div id="status"></div>
 <div id="inputBar">
-  <input id="text" placeholder="type to PC…" autocomplete="off" enterkeyhint="send">
-  <button id="sendEnter" aria-label="send">↑</button>
+  <button id="kbToggle" aria-label="toggle keyboard">⌨</button>
+  <input id="text" placeholder="type to PC…" autocomplete="off" enterkeyhint="enter">
+  <button id="sendEnter" aria-label="enter">↵</button>
 </div>
 </div>
 <script>
@@ -377,7 +377,7 @@ document.querySelectorAll("[data-media]").forEach(b => b.onclick = () => {
 // later events, and the sentinel path only runs when neither did.
 const text = $("text");
 const SENTINEL = "\u200b";
-let streaming = false, lastStream = "";
+let lastStream = ""; // stream-only: typing always goes to the PC live
 function streamValue() {  // field content without the sentinel
   return text.value.startsWith(SENTINEL) ? text.value.slice(1) : text.value;
 }
@@ -385,16 +385,23 @@ function streamSeed() {   // (re)plant sentinel, keep streamed text
   const v = streamValue();
   text.value = SENTINEL + v; lastStream = v;
 }
-function streamClear() { text.value = streaming ? SENTINEL : ""; lastStream = ""; }
-$("streamToggle").onclick = () => {
-  streaming = !streaming;
-  $("streamToggle").textContent = "stream: " + (streaming ? "on" : "off");
-  $("streamToggle").classList.toggle("on", streaming);
-  if (streaming) { streamSeed(); text.focus(); }
-  else text.value = streamValue();
-};
+function streamClear() { text.value = SENTINEL; lastStream = ""; }
+// Keyboard spawn: browsers only open the virtual keyboard when
+// focus() runs inside a user gesture (tap). No gesture, no
+// keyboard -- programmatic focus on load is ignored. So: a ⌨
+// button (and tapping the input itself) is the gesture; tapping
+// again blurs to dismiss. Pad taps deliberately do NOT focus:
+// keyboard would shrink the pad mid-aim.
+function toggleKeyboard() {
+  if (document.activeElement === text) text.blur();
+  else text.focus();
+}
+$("kbToggle").onclick = toggleKeyboard;
+$("kbToggle2").onclick = toggleKeyboard;
+text.addEventListener("focus", () => $("kbToggle").classList.add("on"));
+text.addEventListener("blur", () => $("kbToggle").classList.remove("on"));
+streamSeed();
 text.addEventListener("input", () => {
-  if (!streaming) return;
   if (!text.value.startsWith(SENTINEL)) {
     // Sentinel eaten: backspace at the very start (field looked
     // empty), or select-all-delete. Forward the deletion(s).
@@ -422,7 +429,9 @@ text.addEventListener("input", () => {
   lastStream = v;
 });
 text.addEventListener("beforeinput", e => {
-  if (!streaming) return;
+  if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") {
+    e.preventDefault(); rawEnter(); return;
+  }
   const atStart = text.selectionStart <= 1 && text.selectionEnd <= 1;
   const atEnd = text.selectionStart >= text.value.length;
   if (e.inputType === "deleteContentBackward" && atStart) {
@@ -431,21 +440,15 @@ text.addEventListener("beforeinput", e => {
     e.preventDefault(); post({type:"key", key:"delete"});
   }
 });
-$("sendText").onclick = () => {
-  if (!streaming && text.value) post({type:"type", text:text.value});
-  streamClear();  // streaming: already on the PC, just clear
-};
-$("sendEnter").onclick = () => {
-  if (!streaming && text.value) post({type:"type", text:text.value});
-  post({type:"key", key:"enter"});
-  streamClear();
-};
+// Enter is a raw Enter key to the PC, not send/submit: streamed
+// text is already there. Field resets for the next line.
+function rawEnter() { post({type:"key", key:"enter"}); streamClear(); }
+$("sendEnter").onclick = rawEnter;
 const STREAM_KEYS = {Delete:"delete", ArrowLeft:"left", ArrowRight:"right",
   ArrowUp:"up", ArrowDown:"down", Home:"home", End:"end",
   PageUp:"pageup", PageDown:"pagedown", Escape:"esc", Tab:"tab"};
 text.addEventListener("keydown", e => {
-  if (e.key === "Enter") { e.preventDefault(); $("sendEnter").click(); return; }
-  if (!streaming) return;
+  if (e.key === "Enter") { e.preventDefault(); rawEnter(); return; }
   const atStart = text.selectionStart <= 1 && text.selectionEnd <= 1;
   const atEnd = text.selectionStart >= text.value.length;
   if (e.key === "Backspace" && atStart) {

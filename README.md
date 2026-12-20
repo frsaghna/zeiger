@@ -69,9 +69,9 @@ Tray GUIs suck.
   three-finger swipes for workspaces, plus holdable left/mid/right buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
   one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
-  Ctrl+Alt+T), F1–F12, and text streaming: type on the phone keyboard
-  (emoji included) and watch it land on the PC, live or on send.
-  In stream mode the phone keyboard's backspace keeps deleting on
+  Ctrl+Alt+T), F1–F12, and stream-only typing: type on the phone keyboard
+  (emoji included) and watch it land on the PC live. Enter is a raw Enter key, not send. The ⌨ button in the input bar spawns/dismisses the phone keyboard (browsers only open it from a tap, never programmatically).
+  The phone keyboard's backspace keeps deleting on
   the PC even when the phone field is already empty.
 - **Media** — play/pause, next/prev, stop, volume up/down/mute.
 - **Clipboard both ways** — copy on the phone, paste on the PC;
@@ -195,7 +195,7 @@ the Python version, so swapping binaries keeps your answer.
 | `left` / `mid` / `right` buttons | Tap to click, hold to keep held |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
 | MOUSE tab | Holdable buttons, sticky modifiers, navigation keys |
-| KEYS tab | Shortcuts, F1–F12, navigation, text streaming toggle |
+| KEYS tab | Shortcuts, F1–F12, navigation, keyboard toggle |
 | Input bar (always visible) | Type, tap ↑ or Enter to send to the PC |
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
