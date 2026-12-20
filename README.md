@@ -63,10 +63,13 @@ Tray GUIs suck.
 - **Trackpad** — drag to move (sub-pixel accumulation, acceleration curve,
   *no* cursor inertia — the pointer stops when your finger does), tap to
   click, double-tap, tap-hold / press-hold drag for text selection / window dragging,
-  two-finger scroll on both axes (scrolling *does* keep inertia),
-  two-finger swipe left/right for back/forward like mouse side buttons,
+  two-finger scroll on both axes — horizontal is actual side scroll
+  (`REL_HWHEEL` / Windows horizontal wheel), like a real trackpad,
+  not a back/forward hijack (scrolling *does* keep inertia),
   two-finger tap for right-click, three-finger tap for middle-click,
-  three-finger swipes for workspaces (desktop preset in SET — Hyprland combos by default, GNOME/KDE/none selectable), plus holdable left/mid/right buttons.
+  three-finger swipes for workspaces (desktop preset in SET — Hyprland combos by default, GNOME/KDE/none selectable), plus holdable
+  left/right buttons with back/mid/forward under them, like mouse
+  side buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
   one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
   Ctrl+Alt+T), F1–F12, and stream-only typing: type on the phone keyboard
@@ -196,14 +199,13 @@ the Python version, so swapping binaries keeps your answer.
 | Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count; no drift compensation — aiming adjustments always stick in full, no snap-back) |
 | Double-tap | Double click |
 | Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move (drag windows are tight on purpose — second touch within 250ms near the tap, or a deliberate still hold — so a forgiving tap never becomes an accidental grab) |
-| Two-finger drag ↑ / ↓ | Scroll, both axes (inertia on flick) |
-| Two-finger swipe ← / → | Back / forward, like mouse side buttons (`BTN_SIDE` / `BTN_EXTRA`). Horizontal-dominant drags axis-lock to swipe instead of horizontal scroll; fires once per swipe |
+| Two-finger drag ↑ / ↓ / ← / → | Scroll, both axes — horizontal is real side scroll (inertia on flick). Back/forward are buttons in the MOUSE tab, not a swipe hijack |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
 | Three-finger swipe ← / → / ↑ / ↓ | Desktop preset key combos — **Hyprland defaults** out of the box (`Super+Tab` / `Super+Shift+Tab` workspace, `Super+Space` launcher, `Super+S` scratchpad). These are compositor-specific: on GNOME/KDE/Windows they do something different or nothing, so pick your desktop in the SET tab (see below) |
-| `left` / `mid` / `right` buttons | Tap to click, hold to keep held |
+| `left` / `right` buttons, `back` / `mid` / `forward` under them | Tap to click, hold to keep held (`back`/`forward` = mouse side buttons, `BTN_SIDE` / `BTN_EXTRA`, XBUTTON1/2 on Windows) |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
-| MOUSE tab | Holdable buttons, sticky modifiers, navigation keys |
+| MOUSE tab | `left`/`right` on top, `back`/`mid`/`forward` under them, sticky modifiers, navigation keys |
 | KEYS tab | Shortcuts, F1–F12, navigation |
 | Input bar (always visible) | Tap to spawn the phone keyboard; typing streams to the PC live, Enter is a raw Enter key |
 | MEDIA tab | Play/pause, tracks, volume |

@@ -19,9 +19,9 @@ pub const PAGE: &str = r##"<!doctype html>
      at the very bottom outside the tab content — chat-app
      intuitive, typing never needs a mode switch. The bottom
      section is NOT half the screen: it is exactly as tall as
-     the MOUSE tab needs (nav + 224px of content + input bar),
+     the MOUSE tab needs (nav + 278px of content + input bar),
      and the trackpad takes every pixel left over. Taller tabs
-     scroll inside that same 224px; the split never moves.
+     scroll inside that same 278px; the split never moves.
      OLED black, hairlines, mono: an instrument, not an app.
      No webfont: single binary on a LAN, and mono IS the brand. */
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -55,15 +55,15 @@ pub const PAGE: &str = r##"<!doctype html>
   /* pan-y here too: vertical drags scroll the tab content,
      horizontal drags reach the swipe-to-switch-tabs handler.
      Height is the MOUSE tab exactly, no scroll, no dead space:
-     row(10+44) + row(10+44) + grid(10+44+8+44) + 10 = 224px.
+     row(10+44) x3 + grid(10+44+8+44) + 10 = 278px.
      flex-shrink lets it give way (and scroll) when the phone
      keyboard eats the viewport, instead of crushing the pad. */
-  .tab{display:none;flex:0 1 224px;height:224px;flex-direction:column;min-height:0;overflow-y:auto;
+  .tab{display:none;flex:0 1 278px;height:278px;flex-direction:column;min-height:0;overflow-y:auto;
        padding-bottom:10px;touch-action:pan-y}
   .tab.show{display:flex}
   .row{display:flex;gap:8px;padding:10px 10px 0}
   .row button{flex:1}
-  /* fixed 44px rows are what make the 224px above exact,
+  /* fixed 44px rows are what make the 278px above exact,
      whatever the phone's mono font metrics are */
   .row button,.grid button,.grid3 button,.grid6 button{height:44px;padding-top:0;padding-bottom:0}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 10px 0}
@@ -94,7 +94,7 @@ pub const PAGE: &str = r##"<!doctype html>
 <div id="padWrap">
   <div id="pad"></div>
   <header><b>ZEIGER</b><span id="conn">connecting…</span></header>
-  <div id="padHint">drag move · tap click · tap-hold-drag<br>two fingers scroll / swipe ←→ · three tap mid</div>
+  <div id="padHint">drag move · tap click · tap-hold-drag<br>two fingers scroll both axes · three tap mid</div>
 </div>
 
 <div id="bottom">
@@ -108,7 +108,10 @@ pub const PAGE: &str = r##"<!doctype html>
 
 <section id="padTab" class="tab show">
   <div class="row">
-    <button id="btnLeft">left</button><button id="btnMid">mid</button><button id="btnRight">right</button>
+    <button id="btnLeft">left</button><button id="btnRight">right</button>
+  </div>
+  <div class="row">
+    <button id="btnBack">back</button><button id="btnMid">mid</button><button id="btnForward">forward</button>
   </div>
   <div class="row" id="mods">
     <button data-mod="ctrl">ctrl</button><button data-mod="alt">alt</button>
@@ -351,7 +354,7 @@ tabBtns.forEach((b, i) => b.onclick = () => { showTab(i); buzz(); });
 
 // Swipe left/right on the tab CONTENT switches tabs (left =
 // next, right = previous, clamps at both ends). Axis-locked
-// like the pad's two-finger swipe: horizontal-dominant locks to
+// axis-locked: horizontal-dominant locks to
 // swipe, vertical-dominant is abandoned to native scroll
 // (touch-action:pan-y hands it to the browser). Fires once per
 // swipe at TAB_SWIPE_FIRE px, lift to re-arm. The click a
@@ -435,7 +438,7 @@ document.querySelectorAll("#mods button").forEach(b => b.onclick = () => {
 // release before that = plain click (down+up), still holding =
 // held, move/cancel before that = scroll, nothing sent.
 const BTN_HOLD_MS = 90, BTN_SLOP = 10;
-for (const [id, btn] of [["btnLeft","left"],["btnMid","middle"],["btnRight","right"]]) {
+for (const [id, btn] of [["btnLeft","left"],["btnRight","right"],["btnBack","back"],["btnMid","middle"],["btnForward","forward"]]) {
   const el = $(id);
   let held = false, timer = null, sx = 0, sy = 0;
   const engage = () => { timer = null; held = true;
@@ -670,12 +673,12 @@ let accX = 0, accY = 0;
 let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
 let threeStart = null, threeFired = false;
-// Two-finger horizontal swipe = mouse side buttons (back/forward).
-// Axis lock: once a two-finger drag is clearly horizontal it is a
-// swipe, not horizontal scroll; clearly vertical stays scroll
-// (both axes, as before). Swipe left = back, right = forward.
-const SWIPE_LOCK_PX = 18, SWIPE_FIRE_PX = 60;
-let twoDx = 0, twoDy = 0, twoMode = null, twoFired = false;
+// Two-finger drag = scroll on BOTH axes, like a real trackpad:
+// horizontal is actual side scroll (REL_HWHEEL / Windows HWHEEL),
+// not a back/forward hijack. Back/forward live on their own
+// buttons in the MOUSE tab, like mouse side buttons. Apps that
+// turn side scroll into back/forward still do; we just send the
+// standard event and let the compositor/app interpret.
 
 function stopScrollInertia(){
   if (scrollInertiaId !== null) cancelAnimationFrame(scrollInertiaId);
@@ -716,7 +719,6 @@ pad.addEventListener("touchstart", e => {
     // Fresh gesture: reset per-gesture state (threeFired included —
     // leaving it set used to kill every later tap).
     maxFingers = 0; moved = 0; threeFired = false;
-    twoDx = twoDy = 0; twoMode = null; twoFired = false;
     startT = Date.now(); accX = accY = 0;
     fingerDurations = []; lastAimT = 0;
   }
@@ -742,7 +744,7 @@ pad.addEventListener("touchstart", e => {
     }
   }
   if (touches.size === 2) { cancelHold(); endDrag(); }
-  if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); twoDx = twoDy = 0; twoMode = null; twoFired = false; }
+  if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); }
   if (touches.size === 3) {
     const pts = [...touches.values()];
     threeStart = {x:pts.reduce((a,p)=>a+p.x,0)/3, y:pts.reduce((a,p)=>a+p.y,0)/3};
@@ -769,8 +771,11 @@ pad.addEventListener("touchmove", e => {
   } else if (touches.size === 2) {
     // Two-finger scroll, both axes. Natural (the default) = content
     // follows fingers, macOS-style: drag down, content moves down,
-    // which is wheel-up (REL_WHEEL positive) on the backend. This
-    // sign was inverted, so "natural" felt traditional.
+    // which is wheel-up (REL_WHEEL positive) on the backend; drag
+    // right, content moves right, which is REL_HWHEEL negative
+    // (positive hwheel scrolls right, content left). Hence the
+    // opposite signs per axis. The vertical sign was once inverted,
+    // so "natural" felt traditional.
     const sign = S.natural ? 1 : -1;
     let sumX = 0, sumY = 0, n = 0;
     for (const t of e.changedTouches) {
@@ -781,25 +786,8 @@ pad.addEventListener("touchmove", e => {
       touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
     }
     if (!n) return;
-    twoDx += sumX / n; twoDy += sumY / n;
-    // Buffer scroll until the axis locks, so a swipe doesn't leak
-    // a horizontal scroll tick before it is recognised.
-    scrollAccX += sign * (sumX / n) / 14 * S.sens;
+    scrollAccX += -sign * (sumX / n) / 14 * S.sens;
     scrollAccY += sign * (sumY / n) / 14 * S.sens;
-    if (!twoMode && Math.hypot(twoDx, twoDy) >= SWIPE_LOCK_PX)
-      twoMode = Math.abs(twoDx) > Math.abs(twoDy) * 1.4 ? "swipe" : "scroll";
-    if (!twoMode) return;
-    if (twoMode === "swipe") {
-      scrollAccX = scrollAccY = 0;
-      // Horizontal-dominant: side-button swipe, no scroll. Fires
-      // once per swipe past the threshold; lift to re-arm.
-      if (!twoFired && Math.abs(twoDx) >= SWIPE_FIRE_PX) {
-        twoFired = true;
-        post({type:"click", button: twoDx < 0 ? "back" : "forward", count:1});
-        buzz();
-      }
-      return;
-    }
     const dx = Math.trunc(scrollAccX), dy = Math.trunc(scrollAccY);
     scrollAccX -= dx; scrollAccY -= dy;
     if (dx || dy) {
@@ -868,7 +856,7 @@ function endGesture(e){
       const t = e.changedTouches[0];
       lastTapEnd = Date.now(); lastTapX = t.clientX; lastTapY = t.clientY;
     } else lastTapEnd = 0;
-  } else if (maxFingers === 2 && !twoFired && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
+  } else if (maxFingers === 2 && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
     startScrollInertia();
   }
   maxFingers = 0; threeStart = null; threeFired = false;
