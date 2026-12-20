@@ -303,11 +303,16 @@ const pad = $("pad");
 // Drift is safe to forgive because a tap first posts a compensating
 // move back to where the cursor was when the finger landed (see
 // postedDx/postedDy), so the click lands where the user aimed.
-// HOLD_MS stays below TAP_MS on purpose: a still press always does
-// something — tap, or hold-grab whose release is a click — never a
-// dead zone where the press is neither.
+// Drag windows are deliberately NARROWER than the tap window
+// (Kaf: "tap and drag time window is too wide"). A forgiving tap
+// must not mean an easy accidental grab: the second touch only
+// starts a drag if it lands fast (250ms) and near the first tap,
+// and press-hold only grabs after a deliberate still 550ms —
+// past TAP_MS, so a slow tap resolves as a tap, never a grab.
+// No dead zone: a still single-finger press released at any
+// duration is a click (see endGesture).
 const TAP_MS = 500, TAP_SLOP = 24;
-const DOUBLE_TAP_MS = 350, DOUBLE_TAP_RADIUS = 56, HOLD_MS = 400;
+const DOUBLE_TAP_MS = 250, DOUBLE_TAP_RADIUS = 40, HOLD_MS = 550;
 // A second finger down for less than this is a graze, not a
 // two-finger tap; it must not turn a left click into a right click.
 const GRAZE_MS = 70;
@@ -476,10 +481,14 @@ function endGesture(e){
   const fingers = solid > 0 ? Math.min(solid, maxFingers) : maxFingers;
   const quick = Date.now() - startT <= TAP_MS;
   const still = fingers === 1 ? endDisp <= TAP_SLOP : moved <= TAP_SLOP;
+  // Still single-finger press = click at ANY duration: HOLD_MS is
+  // now past TAP_MS, and the gap between them must not be a dead
+  // zone where a press does nothing. Multi-finger taps stay timed.
+  const tapLike = still && (quick || fingers === 1);
   if (dragging) {
     endDrag();
     lastTapEnd = 0;
-  } else if (quick && still && !threeFired) {
+  } else if (tapLike && !threeFired) {
     const btn = fingers === 3 ? "middle" : fingers === 2 ? "right" : "left";
     undoPostedMove(); // click where the cursor was when the finger landed
     post({type:"click", button:btn, count:1}); buzz();

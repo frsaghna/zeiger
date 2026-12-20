@@ -178,7 +178,7 @@ the Python version, so swapping binaries keeps your answer.
 | Drag one finger | Move cursor (acceleration, no inertia) |
 | Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count, drift is compensated so the click lands where the cursor was) |
 | Double-tap | Double click |
-| Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move |
+| Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move (drag windows are tight on purpose — second touch within 250ms near the tap, or a deliberate still hold — so a forgiving tap never becomes an accidental grab) |
 | Two-finger drag | Scroll, both axes (inertia on flick) |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
