@@ -1,7 +1,8 @@
 //! The phone UI: one self-contained page, no app install.
 //! AirPad parity in a web page: touchpad / shortcuts / media /
-//! clipboard / settings tabs under a permanent top-half
-//! trackpad, chat-style input bar pinned at the bottom,
+//! clipboard / settings tabs under a permanent trackpad
+//! (all the height the bottom section doesn't need), chat-style
+//! input bar pinned at the bottom,
 //! sticky modifiers, double-tap,
 //! tap-hold-drag, 2-finger scroll (both axes), 3-finger tap/swipes,
 //! F-keys, media keys, text streaming, sensitivity / natural scroll /
@@ -13,20 +14,23 @@ pub const PAGE: &str = r##"<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>zeiger</title>
 <style>
-  /* Layout (Kaf's spec): screen split in half. Top half is the
-     trackpad, always. Bottom half, top to bottom: tabs, tab
-     content, and an input bar pinned at the very bottom outside
-     the tab content — chat-app intuitive, typing never needs a
-     mode switch. OLED black, hairlines, mono: an instrument,
-     not an app. No webfont: single binary on a LAN, and mono
-     IS the brand. */
+  /* Layout (Kaf's spec): trackpad on top, always; below it,
+     top to bottom: tabs, tab content, and an input bar pinned
+     at the very bottom outside the tab content — chat-app
+     intuitive, typing never needs a mode switch. The bottom
+     section is NOT half the screen: it is exactly as tall as
+     the MOUSE tab needs (nav + 224px of content + input bar),
+     and the trackpad takes every pixel left over. Taller tabs
+     scroll inside that same 224px; the split never moves.
+     OLED black, hairlines, mono: an instrument, not an app.
+     No webfont: single binary on a LAN, and mono IS the brand. */
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   :root{--bg:#000;--fg:#eee;--dim:#888;--card:#0d0d0d;--line:#262626;--active:#eee;--onactive:#000}
   body.light{--bg:#f4f4f4;--fg:#111;--dim:#555;--card:#fff;--line:#bbb;--active:#111;--onactive:#fff}
   body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-monospace,Menlo,monospace;
        height:100dvh;display:flex;flex-direction:column;overflow:hidden}
-  /* ---- top half: trackpad ---- */
-  #padWrap{flex:0 0 50dvh;position:relative;border-bottom:1px solid var(--line)}
+  /* ---- top: trackpad, all leftover height ---- */
+  #padWrap{flex:1 1 auto;min-height:0;position:relative;border-bottom:1px solid var(--line)}
   #pad{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none}
   #padHint{position:absolute;left:14px;bottom:10px;color:var(--dim);font-size:11px;
            line-height:1.8;pointer-events:none}
@@ -34,8 +38,8 @@ pub const PAGE: &str = r##"<!doctype html>
          justify-content:space-between;align-items:center;font-size:12px;color:var(--dim);
          pointer-events:none}
   header b{color:var(--fg);letter-spacing:.25em;font-size:13px}
-  /* ---- bottom half: tabs / content / input bar ---- */
-  #bottom{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+  /* ---- bottom: tabs / content / input bar, fit-content ---- */
+  #bottom{flex:0 1 auto;min-height:0;display:flex;flex-direction:column;position:relative}
   nav{display:flex;border-bottom:1px solid var(--line)}
   nav button{flex:1;padding:11px 2px;font-size:11px;letter-spacing:.12em;
              background:none;border:none;border-radius:0;color:var(--dim)}
@@ -49,12 +53,19 @@ pub const PAGE: &str = r##"<!doctype html>
   button:active{background:var(--line)}
   button.on{background:var(--active);color:var(--onactive)}
   /* pan-y here too: vertical drags scroll the tab content,
-     horizontal drags reach the swipe-to-switch-tabs handler */
-  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding-bottom:10px;
-       touch-action:pan-y}
+     horizontal drags reach the swipe-to-switch-tabs handler.
+     Height is the MOUSE tab exactly, no scroll, no dead space:
+     row(10+44) + row(10+44) + grid(10+44+8+44) + 10 = 224px.
+     flex-shrink lets it give way (and scroll) when the phone
+     keyboard eats the viewport, instead of crushing the pad. */
+  .tab{display:none;flex:0 1 224px;height:224px;flex-direction:column;min-height:0;overflow-y:auto;
+       padding-bottom:10px;touch-action:pan-y}
   .tab.show{display:flex}
   .row{display:flex;gap:8px;padding:10px 10px 0}
   .row button{flex:1}
+  /* fixed 44px rows are what make the 224px above exact,
+     whatever the phone's mono font metrics are */
+  .row button,.grid button,.grid3 button,.grid6 button{height:44px;padding-top:0;padding-bottom:0}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 10px 0}
   .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 10px 0}
   .grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px 10px 0}

@@ -89,10 +89,11 @@ Tray GUIs suck.
   remembers your answer. Never opens a port silently.
 - **Wayland-native input** — virtual device on `/dev/uinput`, so it works
   on Hyprland/Wayland and X11 alike. No `ydotool`/`xdotool`.
-- **OLED-black phone UI** — screen split in half: trackpad owns the top
-  half, always; bottom half is tabs (mouse / keys / media / clipboard /
-  settings) over a chat-style input bar pinned at the very bottom, so
-  typing never needs a mode switch. One self-contained page, monospace, minimal.
+- **OLED-black phone UI** — trackpad owns the top, always; below it, tabs
+  (mouse / keys / media / clipboard / settings) over a chat-style input
+  bar pinned at the very bottom, so typing never needs a mode switch. The
+  bottom section is sized to fit the mouse tab exactly; the trackpad
+  takes every pixel left over. One self-contained page, monospace, minimal.
 
 ## Install
 
@@ -245,9 +246,10 @@ the Python version, so swapping binaries keeps your answer.
   `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
   plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
   first. That is a browser rule, not a zeiger bug; HTTPS would fix it.
-- **Phone UI**: one self-contained page (dark OLED or light). Top half
-  is the trackpad; bottom half is tabs (mouse / keys / media / clipboard /
-  settings) with a chat-style input bar pinned under the tab content.
+- **Phone UI**: one self-contained page (dark OLED or light). Trackpad
+  on top; below it, tabs (mouse / keys / media / clipboard / settings)
+  sized to fit the mouse tab exactly, with a chat-style input bar pinned
+  under the tab content. Taller tabs scroll; the split never moves.
   Held buttons/modifiers are released if the page hides.
 
 ## Security model
