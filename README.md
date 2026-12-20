@@ -67,7 +67,7 @@ Tray GUIs suck.
   (`REL_HWHEEL` / Windows horizontal wheel), like a real trackpad,
   not a back/forward hijack (scrolling *does* keep inertia),
   two-finger tap for right-click, three-finger tap for middle-click,
-  three-finger swipes for workspaces (desktop preset in SET — Hyprland combos by default, GNOME/KDE/none selectable), plus holdable
+  three-finger swipes for workspaces (desktop preset in SET — Hyprland combos by default, GNOME/KDE/macOS/Windows/none selectable), plus holdable
   left/right buttons with back/mid/forward under them, like mouse
   side buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
@@ -79,7 +79,7 @@ Tray GUIs suck.
 - **Media** — play/pause, next/prev, stop, volume up/down/mute.
 - **Clipboard both ways** — copy on the phone, paste on the PC;
   copy on the PC, paste on the phone.
-- **Settings on the phone** — sensitivity, natural scrolling (on by
+- **Settings on the phone** — sensitivity, natural scrolling + independent natural horizontal scrolling (on by
   default: content follows your fingers, macOS-style), scroll
   inertia, three-finger swipe desktop preset, haptics, keep-screen-on, light theme.
   Saved in the browser, no account.
@@ -203,7 +203,7 @@ the Python version, so swapping binaries keeps your answer.
 | Two-finger drag ↑ / ↓ / ← / → | Scroll, both axes — horizontal is real side scroll (inertia on flick). Back/forward are buttons in the MOUSE tab, not a swipe hijack |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
-| Three-finger swipe ← / → / ↑ / ↓ | Desktop preset key combos — **Hyprland defaults** out of the box (`Super+Tab` / `Super+Shift+Tab` workspace, `Super+Space` launcher, `Super+S` scratchpad). These are compositor-specific: on GNOME/KDE/Windows they do something different or nothing, so pick your desktop in the SET tab (see below) |
+| Three-finger swipe ← / → / ↑ / ↓ | Desktop preset key combos — **Hyprland defaults** out of the box (`Super+Tab` / `Super+Shift+Tab` workspace, `Super+Space` launcher, `Super+S` scratchpad). These are compositor-specific: on GNOME/KDE/macOS/Windows they do something different or nothing, so pick your desktop in the SET tab (see below) |
 | `left` / `right` buttons, `back` / `mid` / `forward` under them | Tap to click, hold to keep held (`back`/`forward` = mouse side buttons, `BTN_SIDE` / `BTN_EXTRA`, XBUTTON1/2 on Windows) |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
 | MOUSE tab | `left`/`right` on top, `back`/`mid`/`forward` under them, sticky modifiers, navigation keys |
@@ -213,11 +213,11 @@ the Python version, so swapping binaries keeps your answer.
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard into the box (auto-copies to the phone when the browser allows) |
 | `copy box to phone clipboard` | Write the box to the phone clipboard — legacy select-and-copy fallback for plain-HTTP pages, where the async Clipboard API is blocked |
-| SET tab | Sensitivity, scrolling, three-finger desktop preset, haptics, theme, wake lock |
+| SET tab | Sensitivity, natural scrolling (vertical + independent horizontal toggle), scroll inertia, three-finger desktop preset, haptics, theme, wake lock |
 | Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content — works from the clipboard box too, tap there still edits) |
 
 Three-finger swipe presets (SET tab → "three-finger swipes", cycles
-hyprland → gnome → kde → none, saved on the phone). The combos are
+hyprland → gnome → kde → macos → windows → none, saved on the phone). The combos are
 just keystrokes — what they *do* depends on your desktop's bindings,
 so if you've rebound yours, the preset names are a starting point,
 not a promise:
@@ -227,6 +227,8 @@ not a promise:
 | hyprland (default) | `Super+Tab` | `Super+Shift+Tab` | `Super+Space` | `Super+S` |
 | gnome | `Super+PageDown` | `Super+PageUp` | `Super` (overview) | `Esc` |
 | kde | `Super+Ctrl+Right` | `Super+Ctrl+Left` | `Super+W` (overview) | `Super+D` (show desktop) |
+| macos | `Cmd+Tab` (switch app) | `Cmd+Shift+Tab` | `Ctrl+Up` (Mission Control) | `Ctrl+Down` (App Exposé) |
+| windows | `Alt+Tab` (switch window) | `Alt+Shift+Tab` | `Win+Tab` (Task View) | `Win+D` (show desktop) |
 | none | — | — | — | — (swipes off; three-finger tap still middle-clicks) |
 
 ## How it works
