@@ -202,7 +202,7 @@ the Python version, so swapping binaries keeps your answer.
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard to the phone |
 | SET tab | Sensitivity, scrolling, haptics, theme, wake lock |
-| Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content) |
+| Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content — works from the clipboard box too, tap there still edits) |
 
 ## How it works
 

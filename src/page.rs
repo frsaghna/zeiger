@@ -70,8 +70,12 @@ pub const PAGE: &str = r##"<!doctype html>
   .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 10px 0}
   .grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px 10px 0}
   h3{margin:16px 10px 0;font-size:11px;letter-spacing:.15em;color:var(--dim);font-weight:normal}
+  /* pan-y, not auto: the clipboard box must not eat horizontal
+     drags — they belong to the swipe-to-switch-tabs handler.
+     Vertical drags still scroll the box/content natively, tap
+     still places the cursor and edits. */
   textarea{flex:3;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
-           padding:12px;font:inherit;font-size:14px;min-width:0;width:100%}
+           padding:12px;font:inherit;font-size:14px;min-width:0;width:100%;touch-action:pan-y}
   #status{position:absolute;left:14px;right:14px;bottom:64px;font-size:11px;color:var(--dim);
           pointer-events:none;text-shadow:0 1px 0 var(--bg)}
   .set{display:flex;justify-content:space-between;align-items:center;padding:14px 10px 0;font-size:13px}
@@ -311,22 +315,33 @@ tabBtns.forEach((b, i) => b.onclick = () => { showTab(i); buzz(); });
 // (touch-action:pan-y hands it to the browser). Fires once per
 // swipe at TAB_SWIPE_FIRE px, lift to re-arm. The click a
 // button under the finger would otherwise get on release is
-// suppressed briefly. Slider/textarea starts are excluded —
-// those own horizontal drags. Pad (top half) untouched.
-const TAB_SWIPE_LOCK = 18, TAB_SWIPE_FIRE = 56;
+// suppressed briefly. Slider/select starts are excluded —
+// those own horizontal drags. The clipboard textarea is NOT
+// excluded (Kaf's bug: it ate side swipes): with
+// touch-action:pan-y a horizontal drag on the box switches
+// tabs, vertical still scrolls, tap still edits. A long press
+// before moving means text selection, not a swipe, so a swipe
+// must axis-lock quickly or it's abandoned. Pad untouched.
+const TAB_SWIPE_LOCK = 18, TAB_SWIPE_FIRE = 56, TAB_SWIPE_HOLD_MS = 400;
 for (const sec of tabSecs) {
-  let pid = null, sx = 0, sy = 0, locked = false, fired = false, suppressUntil = 0;
+  let pid = null, sx = 0, sy = 0, downAt = 0, fromText = false;
+  let locked = false, fired = false, suppressUntil = 0;
   sec.addEventListener("pointerdown", e => {
     if (e.pointerType === "mouse") return;
     if (pid !== null) { pid = null; return; }  // second finger cancels
-    if (e.target.closest("textarea,input,select")) return;
+    if (e.target.closest("input,select")) return;
     pid = e.pointerId; sx = e.clientX; sy = e.clientY;
+    downAt = Date.now();
+    fromText = !!e.target.closest("textarea");
     locked = false; fired = false;
   });
   sec.addEventListener("pointermove", e => {
     if (e.pointerId !== pid || fired) return;
     const dx = e.clientX - sx, dy = e.clientY - sy;
     if (!locked) {
+      if (Date.now() - downAt > TAB_SWIPE_HOLD_MS) {
+        pid = null; return;  // held first: selection/edit, not swipe
+      }
       if (Math.abs(dy) > TAB_SWIPE_LOCK && Math.abs(dy) >= Math.abs(dx)) {
         pid = null; return;  // vertical: it's a scroll
       }
@@ -337,7 +352,13 @@ for (const sec of tabSecs) {
       fired = true;
       suppressUntil = Date.now() + 500;
       const next = tabIdx + (dx < 0 ? 1 : -1);
-      if (next >= 0 && next < tabBtns.length) { showTab(next); buzz(); }
+      if (next >= 0 && next < tabBtns.length) {
+        showTab(next); buzz();
+        // leaving the clipboard box: end editing so the phone
+        // keyboard doesn't stay up over the next tab
+        if (fromText && document.activeElement?.tagName === "TEXTAREA")
+          document.activeElement.blur();
+      }
     }
   });
   const end = e => { if (e.pointerId === pid) pid = null; };
