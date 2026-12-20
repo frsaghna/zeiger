@@ -1,0 +1,21 @@
+[package]
+name = "zeiger"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "Terminal-first phone trackpad/keyboard/clipboard. One command, QR in terminal, no tray GUI."
+repository = "https://github.com/frsaghna/zeiger"
+
+# Minimal on purpose: QR encoding is the one thing not worth hand-rolling.
+# HTTP, JSON, daemonizing, uinput and token generation are std/hand-rolled.
+[dependencies]
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

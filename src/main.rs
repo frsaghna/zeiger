@@ -1,0 +1,585 @@
+//! zeiger — terminal-first phone trackpad/keyboard/clipboard for your PC.
+//!
+//! Type one command. It backgrounds itself, prints a QR code in the
+//! terminal, you scan it with your phone, and the phone becomes a
+//! trackpad, keyboard and clipboard bridge. No GUI, no tray icon, no
+//! account, no cloud.
+//!
+//! Rust rewrite of the Python prototype (kept in python/zeiger.py as
+//! reference): same CLI, same routes, same phone UI, one static binary.
+//! Input injection on Linux goes through /dev/uinput (Wayland/Hyprland
+//! and X11). Other platforms log events for now (see README roadmap).
+
+mod backend;
+mod clipboard;
+mod firewall;
+mod json;
+mod page;
+mod paths;
+mod qr;
+mod server;
+
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::net::UdpSocket;
+use std::process::ExitCode;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_PORT: u16 = 53320;
+
+const HELP: &str = "\
+usage: zeiger [--version] [start|stop|status] [options]
+
+Phone as trackpad/keyboard/clipboard. One command, background server,
+QR in terminal. Bare `zeiger` is `zeiger start` with defaults.
+
+commands:
+  start                 start server (default)
+  stop                  stop the background server
+  status                is it running?
+
+start options:
+  --port <port>         port to listen on (default 53320)
+  --host <addr>         bind address (default 0.0.0.0, LAN)
+  --token <token>       pairing token (default: random per run)
+  --foreground          do not background; Ctrl+C to stop
+  --no-qr               print only the URL, no QR
+  --no-firewall-prompt  never ask about opening the firewall port
+                        (also: ZEIGER_NO_FIREWALL_PROMPT=1)
+
+  --version             print version
+  -h, --help            print this help
+";
+
+#[derive(Clone)]
+struct StartArgs {
+    port: u16,
+    host: String,
+    token: Option<String>,
+    foreground: bool,
+    no_qr: bool,
+    no_firewall_prompt: bool,
+}
+
+impl Default for StartArgs {
+    fn default() -> Self {
+        Self {
+            port: DEFAULT_PORT,
+            host: "0.0.0.0".into(),
+            token: None,
+            foreground: false,
+            no_qr: false,
+            no_firewall_prompt: false,
+        }
+    }
+}
+
+enum Command {
+    Start(StartArgs),
+    Stop,
+    Status,
+    Version,
+    Help,
+}
+
+/// Parse like the argparse original: subcommand optional, bare flags mean
+/// start, --flag=value works, unambiguous long-flag prefixes work.
+fn parse_args(argv: &[String]) -> Result<Command, String> {
+    let mut rest: &[String] = argv;
+    if let Some(first) = argv.first() {
+        match first.as_str() {
+            "start" => rest = &argv[1..],
+            "stop" | "status" => {
+                if argv.len() > 1 && argv[1] != "-h" && argv[1] != "--help" {
+                    return Err(format!("unrecognized arguments: {}", argv[1..].join(" ")));
+                }
+                if argv.len() > 1 {
+                    return Ok(Command::Help);
+                }
+                return Ok(if first == "stop" { Command::Stop } else { Command::Status });
+            }
+            "--version" => return Ok(Command::Version),
+            "-h" | "--help" => return Ok(Command::Help),
+            other if !other.starts_with('-') => {
+                return Err(format!(
+                    "invalid choice: {other:?} (choose from start, stop, status)"
+                ));
+            }
+            _ => {} // bare start flags
+        }
+    }
+    parse_start_args(rest).map(Command::Start)
+}
+
+fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
+    const FLAGS: &[&str] = &[
+        "--port",
+        "--host",
+        "--token",
+        "--foreground",
+        "--no-qr",
+        "--no-firewall-prompt",
+        "--help",
+    ];
+    let mut args = StartArgs::default();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "-h" {
+            // Help is handled by the caller via a sentinel error message.
+            return Err("\0help".into());
+        }
+        if arg == "--" {
+            i += 1;
+            if i < argv.len() {
+                return Err(format!("unrecognized arguments: {}", argv[i..].join(" ")));
+            }
+            break;
+        }
+        if !arg.starts_with("--") {
+            return Err(format!("unrecognized arguments: {arg}"));
+        }
+        let (name, inline_value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_string())),
+            None => (arg.as_str(), None),
+        };
+        let matched: Vec<&&str> = FLAGS.iter().filter(|f| f.starts_with(name)).collect();
+        let flag = match matched.as_slice() {
+            [only] => **only,
+            [] => return Err(format!("unrecognized arguments: {arg}")),
+            _ => return Err(format!("ambiguous option: {name}")),
+        };
+        let take_value = |i: &mut usize| -> Result<String, String> {
+            if let Some(value) = &inline_value {
+                return Ok(value.clone());
+            }
+            *i += 1;
+            argv.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("argument {flag}: expected one argument"))
+        };
+        match flag {
+            "--help" => return Err("\0help".into()),
+            "--port" => {
+                let value = take_value(&mut i)?;
+                args.port = value
+                    .parse()
+                    .map_err(|_| format!("argument --port: invalid value: {value:?}"))?;
+            }
+            "--host" => args.host = take_value(&mut i)?,
+            "--token" => args.token = Some(take_value(&mut i)?),
+            "--foreground" => args.foreground = true,
+            "--no-qr" => args.no_qr = true,
+            "--no-firewall-prompt" => args.no_firewall_prompt = true,
+            _ => unreachable!(),
+        }
+        i += 1;
+    }
+    Ok(args)
+}
+
+fn lan_ip() -> String {
+    // No packet is sent; connecting a UDP socket picks the LAN interface.
+    let result = (|| -> std::io::Result<String> {
+        let sock = UdpSocket::bind("0.0.0.0:0")?;
+        sock.connect("8.8.8.8:80")?;
+        Ok(sock.local_addr()?.ip().to_string())
+    })();
+    result.unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+/// 16 random bytes, base64url without padding — same shape as Python's
+/// secrets.token_urlsafe(16).
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    fill_random(&mut bytes);
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(22);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |acc, &b| (acc << 8) | b as u32)
+            << (8 * (3 - chunk.len()));
+        for shift in [18, 12, 6, 0].iter().take(chunk.len() + 1) {
+            out.push(ALPHABET[((n >> shift) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn fill_random(bytes: &mut [u8]) {
+    use std::io::Read;
+    if let Ok(mut urandom) = fs::File::open("/dev/urandom") {
+        if urandom.read_exact(bytes).is_ok() {
+            return;
+        }
+    }
+    fill_random_fallback(bytes);
+}
+
+#[cfg(windows)]
+fn fill_random(bytes: &mut [u8]) {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            len: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    // SAFETY: null algorithm + system-preferred flag is the documented
+    // way to get OS randomness; buffer/len describe our slice.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        fill_random_fallback(bytes);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fill_random(bytes: &mut [u8]) {
+    fill_random_fallback(bytes);
+}
+
+/// Last resort only (OS RNG unavailable): time + pid through xorshift.
+fn fill_random_fallback(bytes: &mut [u8]) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut state = nanos ^ ((std::process::id() as u64) << 32) | 1;
+    for byte in bytes.iter_mut() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *byte = (state >> 32) as u8;
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill with signal 0 only probes existence.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut std::ffi::c_void, code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: standard process query; handle closed before return.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn running_pid() -> Option<u32> {
+    let pid: u32 = fs::read_to_string(paths::pid_file()).ok()?.trim().parse().ok()?;
+    pid_alive(pid).then_some(pid)
+}
+
+fn write_pid_file() {
+    let _ = fs::create_dir_all(paths::state_dir());
+    let _ = fs::write(paths::pid_file(), std::process::id().to_string());
+}
+
+fn serve_and_cleanup(args: &StartArgs, token: String, write_pid: bool) -> i32 {
+    let result = server::serve(&args.host, args.port, token, || {
+        if write_pid {
+            write_pid_file();
+        }
+    });
+    if write_pid {
+        let _ = fs::remove_file(paths::pid_file());
+    }
+    match result {
+        Ok(()) => 0,
+        Err(exc) => {
+            eprintln!("[zeiger] could not listen on {}:{}: {exc}", args.host, args.port);
+            1
+        }
+    }
+}
+
+fn cmd_start(args: StartArgs) -> i32 {
+    if let Some(pid) = running_pid() {
+        println!("zeiger already running (pid {pid}). `zeiger stop` first.");
+        return 1;
+    }
+    // Internal: the Windows daemon child receives its token via env so it
+    // never shows in a process listing. It also skips QR/firewall (the
+    // parent already handled both).
+    let daemon_child = env::var_os("ZEIGER_DAEMON_CHILD").is_some();
+    if !daemon_child {
+        firewall::ensure_firewall(args.port, args.no_firewall_prompt);
+    }
+    let token = args
+        .token
+        .clone()
+        .or_else(|| env::var("ZEIGER_DAEMON_TOKEN").ok())
+        .unwrap_or_else(random_token);
+    if daemon_child {
+        return serve_and_cleanup(&args, token, true);
+    }
+    let url = format!("http://{}:{}/?t={token}", lan_ip(), args.port);
+    println!("zeiger {VERSION} — scan with your phone (same Wi-Fi):\n");
+    if !args.no_qr {
+        match qr::render(&url) {
+            Some(code) => print!("{code}"),
+            None => println!("(could not render QR code)"),
+        }
+    }
+    println!("\n  {url}\n");
+    let _ = std::io::stdout().flush();
+    if args.foreground {
+        println!("foreground mode — Ctrl+C to stop");
+        return serve_and_cleanup(&args, token, false);
+    }
+    daemonize(&args, token)
+}
+
+#[cfg(unix)]
+fn daemonize(args: &StartArgs, token: String) -> i32 {
+    let _ = fs::create_dir_all(paths::state_dir());
+    // SAFETY: single-threaded at this point (no threads spawned yet);
+    // the child only calls async-signal-safe-ish setup before serving.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        eprintln!("[zeiger] fork failed: {}", std::io::Error::last_os_error());
+        return 1;
+    }
+    if pid > 0 {
+        // Parent: wait for the child to bind and write its pidfile.
+        for _ in 0..50 {
+            if let Some(running) = running_pid() {
+                println!(
+                    "running in background (pid {running}). \
+                     `zeiger stop` to stop, log: {}",
+                    paths::log_file().display()
+                );
+                return 0;
+            }
+            let mut status = 0;
+            // SAFETY: pid is our child; WNOHANG poll.
+            let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if waited == pid {
+                eprintln!(
+                    "[zeiger] background server exited during startup; \
+                     see log: {}",
+                    paths::log_file().display()
+                );
+                return 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        eprintln!(
+            "[zeiger] background server did not come up; see log: {}",
+            paths::log_file().display()
+        );
+        return 1;
+    }
+    // Child: new session, output to the log file, then serve.
+    unsafe {
+        libc::setsid();
+        if let Ok(devnull) = fs::File::open("/dev/null") {
+            use std::os::unix::io::AsRawFd;
+            libc::dup2(devnull.as_raw_fd(), libc::STDIN_FILENO);
+        }
+        if let Ok(log) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(paths::log_file())
+        {
+            use std::os::unix::io::AsRawFd;
+            libc::dup2(log.as_raw_fd(), libc::STDOUT_FILENO);
+            libc::dup2(log.as_raw_fd(), libc::STDERR_FILENO);
+        }
+    }
+    serve_and_cleanup(args, token, true)
+}
+
+#[cfg(windows)]
+fn daemonize(args: &StartArgs, token: String) -> i32 {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let _ = fs::create_dir_all(paths::state_dir());
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths::log_file());
+    let (stdout, stderr) = match log {
+        Ok(file) => match file.try_clone() {
+            Ok(clone) => (Stdio::from(file), Stdio::from(clone)),
+            Err(_) => (Stdio::null(), Stdio::null()),
+        },
+        Err(_) => (Stdio::null(), Stdio::null()),
+    };
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(exc) => {
+            eprintln!("[zeiger] could not find own executable: {exc}");
+            return 1;
+        }
+    };
+    let child = Command::new(exe)
+        .args([
+            "start",
+            "--foreground",
+            "--no-qr",
+            "--no-firewall-prompt",
+            "--host",
+            &args.host,
+            "--port",
+            &args.port.to_string(),
+        ])
+        .env("ZEIGER_DAEMON_CHILD", "1")
+        .env("ZEIGER_DAEMON_TOKEN", &token)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn();
+    match child {
+        Ok(_) => {
+            for _ in 0..50 {
+                if let Some(running) = running_pid() {
+                    println!(
+                        "running in background (pid {running}). \
+                         `zeiger stop` to stop, log: {}",
+                        paths::log_file().display()
+                    );
+                    return 0;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            eprintln!(
+                "[zeiger] background server did not come up; see log: {}",
+                paths::log_file().display()
+            );
+            1
+        }
+        Err(exc) => {
+            eprintln!("[zeiger] could not start background server: {exc}");
+            1
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn daemonize(args: &StartArgs, token: String) -> i32 {
+    println!("background mode unsupported here; running in foreground");
+    serve_and_cleanup(args, token, false)
+}
+
+fn cmd_stop() -> i32 {
+    let Some(pid) = running_pid() else {
+        println!("zeiger is not running");
+        return 1;
+    };
+    #[cfg(unix)]
+    let stopped = {
+        // SAFETY: pid came from our pidfile and is alive.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        rc == 0
+    };
+    #[cfg(windows)]
+    let stopped = {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn TerminateProcess(handle: *mut std::ffi::c_void, code: u32) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        // SAFETY: standard process termination; handle closed after.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if handle.is_null() {
+                false
+            } else {
+                let ok = TerminateProcess(handle, 0) != 0;
+                CloseHandle(handle);
+                ok
+            }
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
+    let stopped = false;
+    let _ = fs::remove_file(paths::pid_file());
+    if stopped {
+        println!("stopped zeiger (pid {pid})");
+        0
+    } else {
+        eprintln!("[zeiger] could not stop pid {pid}");
+        1
+    }
+}
+
+fn cmd_status() -> i32 {
+    match running_pid() {
+        Some(pid) => {
+            println!("zeiger running (pid {pid})");
+            0
+        }
+        None => {
+            println!("zeiger not running");
+            1
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = env::args().skip(1).collect();
+    let code = match parse_args(&argv) {
+        Ok(Command::Start(args)) => cmd_start(args),
+        Ok(Command::Stop) => cmd_stop(),
+        Ok(Command::Status) => cmd_status(),
+        Ok(Command::Version) => {
+            println!("zeiger {VERSION}");
+            0
+        }
+        Ok(Command::Help) => {
+            print!("{HELP}");
+            0
+        }
+        Err(message) if message == "\0help" => {
+            print!("{HELP}");
+            0
+        }
+        Err(message) => {
+            eprintln!("usage: zeiger [--version] [start|stop|status] [options]");
+            eprintln!("zeiger: error: {message}");
+            2
+        }
+    };
+    ExitCode::from(code as u8)
+}

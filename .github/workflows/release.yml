@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  # Manual runs are a dry run: same builds, but the binaries are kept as
+  # workflow artifacts instead of being attached to a GitHub Release.
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create/update the Release and upload assets
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # let the other platforms finish if one fails
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: zeiger-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: zeiger-windows-x86_64.exe
+          # macos-latest is an arm64 runner. Both macOS binaries are built
+          # there (x86_64 is a cross-compile) rather than relying on the
+          # retired Intel mac runners.
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: zeiger-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: zeiger-macos-x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Rename binary to asset name
+        shell: bash
+        run: |
+          mkdir -p dist
+          src="target/${{ matrix.target }}/release/zeiger"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            src="${src}.exe"
+          fi
+          cp "$src" "dist/${{ matrix.asset }}"
+          # Strip debug symbols on Unix (macOS strip handles the
+          # cross-compiled x86_64 binary fine); skip on Windows.
+          if [ "${{ runner.os }}" != "Windows" ]; then
+            strip "dist/${{ matrix.asset }}"
+          fi
+
+      # Dry run: keep the binary as a workflow artifact, no Release touched.
+      - name: Upload workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+      # Tag push: attach the binary to that tag's GitHub Release
+      # (created by the action if it does not exist yet).
+      - name: Upload to GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ matrix.asset }}
+          fail_on_unmatched_files: true
