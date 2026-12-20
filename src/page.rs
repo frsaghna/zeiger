@@ -300,9 +300,16 @@ toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.l
 const pad = $("pad");
 // Tap thresholds, macOS-trackpad generous: a human tap on glass is
 // often 300-450ms with centroid drift, and rejecting it feels broken.
-// Drift is safe to forgive because a tap first posts a compensating
-// move back to where the cursor was when the finger landed (see
-// postedDx/postedDy), so the click lands where the user aimed.
+// Small drift is safe to forgive because a tap first posts a
+// compensating move back to where the cursor was when the finger
+// landed (see postedDx/postedDy), so the click lands where the
+// user aimed. But compensation is ONLY for drift-sized movement
+// (<= DRIFT_SLOP finger px). Aim-sized movement (12-24px, a few
+// dozen cursor px after gain) is deliberate: undoing it made small
+// aiming adjustments snap back on release (Kaf, v0.3.2). An
+// aim-sized quick release clicks at the adjusted point; a slow or
+// dwelled aim-sized release is just an aim — no click, no undo,
+// the adjustment sticks.
 // Drag windows are deliberately NARROWER than the tap window
 // (Kaf: "tap and drag time window is too wide"). A forgiving tap
 // must not mean an easy accidental grab: the second touch only
@@ -312,12 +319,22 @@ const pad = $("pad");
 // No dead zone: a still single-finger press released at any
 // duration is a click (see endGesture).
 const TAP_MS = 500, TAP_SLOP = 24;
+// Finger displacement up to this is tap drift (compensated); beyond
+// it the user was aiming and the move must stick.
+const DRIFT_SLOP = 12;
+// Aim-sized movement followed by this much stillness before lift is
+// an aim-and-release, not a tap, even if the whole gesture was quick.
+const AIM_DWELL_MS = 150;
+// Press-hold grab requires a truly still finger. At moved <= 10 a
+// slow aim (small steps over 550ms) grabbed mid-aim and undid the
+// adjustment — the other half of the snap-back.
+const HOLD_STILL_SLOP = 5;
 const DOUBLE_TAP_MS = 250, DOUBLE_TAP_RADIUS = 40, HOLD_MS = 550;
 // A second finger down for less than this is a graze, not a
 // two-finger tap; it must not turn a left click into a right click.
 const GRAZE_MS = 70;
 let touches = new Map(), maxFingers = 0, startT = 0, moved = 0;
-let postedDx = 0, postedDy = 0, fingerDurations = [];
+let postedDx = 0, postedDy = 0, fingerDurations = [], lastAimT = 0;
 let accX = 0, accY = 0;
 let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
@@ -355,7 +372,11 @@ function undoPostedMove(){
 function beginDrag(){
   if (dragging) return;
   dragging = true;
-  undoPostedMove(); // grab where the cursor was, not where drift took it
+  // Grab where the cursor was, not where drift took it — but only
+  // undo drift-sized movement; an aim-sized move sticks (press-hold
+  // already requires a still finger, so this is belt and braces).
+  if (moved <= DRIFT_SLOP) undoPostedMove();
+  else postedDx = postedDy = 0;
   post({type:"button", button:"left", state:"down"});
   buzz();
 }
@@ -368,7 +389,7 @@ pad.addEventListener("touchstart", e => {
     // leaving it set used to kill every later tap).
     maxFingers = 0; moved = 0; threeFired = false;
     startT = Date.now(); accX = accY = 0;
-    postedDx = postedDy = 0; fingerDurations = [];
+    postedDx = postedDy = 0; fingerDurations = []; lastAimT = 0;
   }
   for (const t of e.changedTouches)
     touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY, t0:Date.now()});
@@ -387,7 +408,7 @@ pad.addEventListener("touchstart", e => {
       cancelHold();
       holdTimer = setTimeout(() => {
         holdTimer = null;
-        if (touches.size === 1 && moved <= 10) beginDrag();
+        if (touches.size === 1 && moved <= HOLD_STILL_SLOP) beginDrag();
       }, HOLD_MS);
     }
   }
@@ -412,7 +433,8 @@ pad.addEventListener("touchmove", e => {
     const dx = Math.trunc(accX), dy = Math.trunc(accY);
     accX -= dx; accY -= dy;
     moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
-    if (moved > 10) cancelHold(); // it's a move, not a hold
+    if (moved > DRIFT_SLOP) lastAimT = Date.now(); // aiming, not drifting
+    if (moved > HOLD_STILL_SLOP) cancelHold(); // it's a move, not a hold
     if (dx || dy) { post({type:"move", dx, dy}); postedDx += dx; postedDy += dy; }
     touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
   } else if (touches.size === 2) {
@@ -481,16 +503,27 @@ function endGesture(e){
   const fingers = solid > 0 ? Math.min(solid, maxFingers) : maxFingers;
   const quick = Date.now() - startT <= TAP_MS;
   const still = fingers === 1 ? endDisp <= TAP_SLOP : moved <= TAP_SLOP;
-  // Still single-finger press = click at ANY duration: HOLD_MS is
-  // now past TAP_MS, and the gap between them must not be a dead
-  // zone where a press does nothing. Multi-finger taps stay timed.
-  const tapLike = still && (quick || fingers === 1);
+  // Drift-sized single-finger press = click at ANY duration: HOLD_MS
+  // is past TAP_MS, and the gap between them must not be a dead zone
+  // where a press does nothing. Aim-sized (DRIFT_SLOP..TAP_SLOP)
+  // movement is deliberate: it clicks only if the gesture was quick
+  // with no dwell after the aim (aim-and-tap in one touch), and the
+  // click lands at the adjusted point. Slow or dwelled aim-sized
+  // release = aim only, no click. Multi-finger taps stay timed.
+  const driftOnly = fingers === 1 ? endDisp <= DRIFT_SLOP : moved <= DRIFT_SLOP;
+  const dwell = lastAimT ? Date.now() - lastAimT : 0;
+  const tapLike = fingers === 1
+    ? driftOnly || (still && quick && dwell < AIM_DWELL_MS)
+    : still && quick;
   if (dragging) {
     endDrag();
     lastTapEnd = 0;
   } else if (tapLike && !threeFired) {
     const btn = fingers === 3 ? "middle" : fingers === 2 ? "right" : "left";
-    undoPostedMove(); // click where the cursor was when the finger landed
+    // Compensate drift only. Undoing an aim-sized move is the
+    // snap-back Kaf hit when adjusting by a few dozen px.
+    if (driftOnly) undoPostedMove();
+    else postedDx = postedDy = 0;
     post({type:"click", button:btn, count:1}); buzz();
     if (btn === "left") {
       const t = e.changedTouches[0];
