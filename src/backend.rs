@@ -1,7 +1,8 @@
 //! Input backends. Linux injects real events through /dev/uinput
 //! (works on Wayland/Hyprland and X11 alike), Windows through
-//! SendInput. macOS (CoreGraphics) is still a roadmap item — until
-//! then it logs events, exactly like the Python prototype did.
+//! SendInput, macOS through CoreGraphics CGEvents (needs the
+//! Accessibility permission; see check_platform_permission).
+//! Anything else logs events, exactly like the Python prototype did.
 
 pub trait InputBackend: Send {
     fn name(&self) -> &'static str;
@@ -72,8 +73,21 @@ pub fn make_backend() -> Box<dyn InputBackend> {
     {
         return Box::new(win::SendInputBackend);
     }
+    #[cfg(target_os = "macos")]
+    {
+        return Box::new(mac::CoreGraphicsBackend::new());
+    }
     #[allow(unreachable_code)]
     Box::new(LogBackend)
+}
+
+/// One-time platform permission check, called from the foreground
+/// parent before daemonizing so the user actually sees it in their
+/// terminal (the daemon's stderr goes to the log file). Only macOS
+/// needs this today: CGEvent posting requires Accessibility access.
+pub fn check_platform_permission() {
+    #[cfg(target_os = "macos")]
+    mac::check_permission();
 }
 
 // Linux input event codes (linux/input-event-codes.h), US layout.
@@ -150,6 +164,70 @@ pub fn media_key(action: &str) -> Option<&'static str> {
         "volume_up" => "volumeup",
         "volume_down" => "volumedown",
         "volume_mute" | "mute" => "mute",
+        _ => return None,
+    })
+}
+
+/// Zeiger key name -> macOS virtual keycode (ANSI layout, kVK_* from
+/// Carbon HIToolbox Events.h). "super" is Command, "alt" is Option.
+/// Media keys have no keycode — they are NX system-defined events
+/// (see mac_media_key_type). Kept outside the cfg(macos) module so
+/// the map is unit-tested on every platform.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_key_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5,
+        "z" => 6, "x" => 7, "c" => 8, "v" => 9, "b" => 11,
+        "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16,
+        "t" => 17,
+        "1" => 18, "2" => 19, "3" => 20, "4" => 21, "6" => 22,
+        "5" => 23, "=" => 24, "9" => 25, "7" => 26, "-" => 27,
+        "8" => 28, "0" => 29, "]" => 30, "o" => 31, "u" => 32,
+        "[" => 33, "i" => 34, "p" => 35,
+        "enter" => 36, "l" => 37, "j" => 38, "'" => 39, "k" => 40,
+        ";" => 41, "\\" => 42, "," => 43, "/" => 44, "n" => 45,
+        "m" => 46, "." => 47, "tab" => 48, "space" => 49, "`" => 50,
+        "backspace" => 51, "esc" => 53,
+        "super" | "meta" => 55, // Command
+        "shift" => 56, "capslock" => 57,
+        "alt" => 58, // Option
+        "ctrl" => 59,
+        "f5" => 96, "f6" => 97, "f7" => 98, "f3" => 99, "f8" => 100,
+        "f9" => 101, "f11" => 103, "f10" => 109, "f12" => 111,
+        "f4" => 118, "f2" => 120, "f1" => 122,
+        "insert" => 114, // no Insert key on Mac; Help is its slot
+        "home" => 115, "pageup" => 116, "delete" => 117,
+        "end" => 119, "pagedown" => 121,
+        "left" => 123, "right" => 124, "down" => 125, "up" => 126,
+        _ => return None,
+    })
+}
+
+/// Zeiger modifier name -> CGEventFlags bit (CGEventTypes.h).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_modifier_flag(name: &str) -> Option<u64> {
+    Some(match name {
+        "capslock" => 0x0001_0000, // kCGEventFlagMaskAlphaShift
+        "shift" => 0x0002_0000,    // kCGEventFlagMaskShift
+        "ctrl" => 0x0004_0000,     // kCGEventFlagMaskControl
+        "alt" => 0x0008_0000,      // kCGEventFlagMaskAlternate (Option)
+        "super" | "meta" => 0x0010_0000, // kCGEventFlagMaskCommand
+        _ => return None,
+    })
+}
+
+/// Media action -> NX_KEYTYPE_* (IOKit hidsystem ev_keymap.h), sent
+/// as an NSSystemDefined aux-control-buttons event. There is no NX
+/// "stop" key on Mac keyboards, so stop maps to None (no-op there).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_media_key_type(action: &str) -> Option<i64> {
+    Some(match action {
+        "volume_up" => 0,   // NX_KEYTYPE_SOUND_UP
+        "volume_down" => 1, // NX_KEYTYPE_SOUND_DOWN
+        "volume_mute" | "mute" => 7, // NX_KEYTYPE_MUTE
+        "play_pause" | "playpause" => 16, // NX_KEYTYPE_PLAY
+        "next_track" | "next" => 17,     // NX_KEYTYPE_NEXT
+        "prev_track" | "prev" | "previous_track" => 18, // NX_KEYTYPE_PREVIOUS
         _ => return None,
     })
 }
@@ -793,5 +871,614 @@ mod win {
                 send(chunk);
             }
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    //! CoreGraphics backend: direct FFI to CoreGraphics/AppKit, no
+    //! crates. Mouse events are posted at absolute positions (current
+    //! cursor location + relative delta, drag types while a button is
+    //! held), scroll is line-unit wheel events on both axes, keys are
+    //! ANSI virtual keycodes with CGEventFlags for modifiers, typed
+    //! text goes through CGEventKeyboardSetUnicodeString (layout-
+    //! independent, emoji included), and media keys are NX
+    //! system-defined events built with NSEvent — the standard recipe,
+    //! since CGEvent has no media-key constructor.
+    //!
+    //! Posting events needs the Accessibility permission. Without it
+    //! macOS silently drops everything we post, so startup checks
+    //! CGPreflightPostEventAccess / AXIsProcessTrusted and tells the
+    //! user exactly where to grant it (check_permission, called from
+    //! the foreground parent before daemonizing).
+    use super::{mac_key_code, mac_media_key_type, mac_modifier_flag, normalize_key, InputBackend};
+    use std::ffi::c_void;
+    use std::time::Duration;
+
+    type CGEventRef = *mut c_void;
+    type CGEventSourceRef = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    // CGEventType values (CGEventTypes.h).
+    const LEFT_MOUSE_DOWN: u32 = 1;
+    const LEFT_MOUSE_UP: u32 = 2;
+    const RIGHT_MOUSE_DOWN: u32 = 3;
+    const RIGHT_MOUSE_UP: u32 = 4;
+    const MOUSE_MOVED: u32 = 5;
+    const LEFT_MOUSE_DRAGGED: u32 = 6;
+    const RIGHT_MOUSE_DRAGGED: u32 = 7;
+    const OTHER_MOUSE_DOWN: u32 = 25;
+    const OTHER_MOUSE_UP: u32 = 26;
+    const OTHER_MOUSE_DRAGGED: u32 = 27;
+
+    const HID_EVENT_TAP: u32 = 0; // kCGHIDEventTap
+    const SCROLL_UNIT_LINE: u32 = 1; // kCGScrollEventUnitLine
+    // CGEventField values.
+    const FIELD_CLICK_STATE: u32 = 1; // kCGMouseEventClickState
+    const FIELD_BUTTON_NUMBER: u32 = 3; // kCGMouseEventButtonNumber
+    const FIELD_DELTA_X: u32 = 4; // kCGMouseEventDeltaX
+    const FIELD_DELTA_Y: u32 = 5; // kCGMouseEventDeltaY
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceCreate(state_id: i32) -> CGEventSourceRef;
+        fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
+        fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+        fn CGEventCreateMouseEvent(
+            source: CGEventSourceRef,
+            event_type: u32,
+            point: CGPoint,
+            button: u32,
+        ) -> CGEventRef;
+        fn CGEventCreateScrollWheelEvent2(
+            source: CGEventSourceRef,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            wheel2: i32,
+            wheel3: i32,
+        ) -> CGEventRef;
+        fn CGEventCreateKeyboardEvent(
+            source: CGEventSourceRef,
+            key_code: u16,
+            key_down: bool,
+        ) -> CGEventRef;
+        fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: u64, string: *const u16);
+        fn CGEventSetFlags(event: CGEventRef, flags: u64);
+        fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
+        fn CGEventPost(tap: u32, event: CGEventRef);
+        fn CGPreflightPostEventAccess() -> bool;
+        fn CGRequestPostEventAccess() -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        // Boolean is an unsigned char in the C headers.
+        fn AXIsProcessTrusted() -> u8;
+    }
+
+    // AppKit is linked so the NSEvent class exists at runtime; the
+    // objc runtime itself is libobjc. Media keys only.
+    #[link(name = "AppKit", kind = "framework")]
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const u8) -> *mut c_void;
+        fn sel_registerName(name: *const u8) -> *mut c_void;
+        fn objc_msgSend(receiver: *mut c_void, selector: *mut c_void, ...) -> *mut c_void;
+    }
+
+    pub fn permission_granted() -> bool {
+        // SAFETY: both are plain queries with no preconditions.
+        unsafe { CGPreflightPostEventAccess() || AXIsProcessTrusted() != 0 }
+    }
+
+    /// Foreground-parent check: request access (macOS shows its
+    /// prompt / registers the terminal app in the Accessibility list)
+    /// and print where to grant it. Events are silently dropped
+    /// until granted, and the grant usually needs a zeiger restart.
+    pub fn check_permission() {
+        if permission_granted() {
+            return;
+        }
+        // SAFETY: no preconditions; returns whether access is granted.
+        unsafe { CGRequestPostEventAccess() };
+        eprintln!(
+            "[zeiger] macOS Accessibility permission needed for mouse/keyboard injection.\n\
+             \x20 System Settings > Privacy & Security > Accessibility — enable your\n\
+             \x20 terminal app (Terminal / iTerm / VS Code, whichever you ran zeiger\n\
+             \x20 from), then run zeiger again. Shortcut:\n\
+             \x20   open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"\n\
+             \x20 Clipboard works without it; input events are dropped until granted."
+        );
+    }
+
+    /// Button name -> (CGMouseButton number, down, up, dragged types).
+    /// Back/forward are buttons 3/4, like a real mouse's side buttons.
+    fn button_spec(button: &str) -> (u32, u32, u32, u32) {
+        match button {
+            "right" => (1, RIGHT_MOUSE_DOWN, RIGHT_MOUSE_UP, RIGHT_MOUSE_DRAGGED),
+            "middle" => (2, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP, OTHER_MOUSE_DRAGGED),
+            "back" | "side" => (3, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP, OTHER_MOUSE_DRAGGED),
+            "forward" | "extra" => (4, OTHER_MOUSE_DOWN, OTHER_MOUSE_UP, OTHER_MOUSE_DRAGGED),
+            _ => (0, LEFT_MOUSE_DOWN, LEFT_MOUSE_UP, LEFT_MOUSE_DRAGGED),
+        }
+    }
+
+    pub struct CoreGraphicsBackend {
+        source: CGEventSourceRef,
+        held_mods: Vec<String>,
+        held_buttons: Vec<String>,
+        last_pos: Option<(f64, f64)>,
+    }
+
+    // SAFETY: the event source is only touched through &mut self
+    // methods, and the server serializes backend access with a lock.
+    unsafe impl Send for CoreGraphicsBackend {}
+
+    impl CoreGraphicsBackend {
+        pub fn new() -> Self {
+            if !permission_granted() {
+                eprintln!(
+                    "[zeiger] Accessibility permission not granted; macOS will drop \
+                     injected events (see README platform support)"
+                );
+            }
+            // kCGEventSourceStateHIDSystemState = 1. A null source is
+            // also accepted by every constructor below, so failure
+            // here is not fatal.
+            let source = unsafe { CGEventSourceCreate(1) };
+            Self { source, held_mods: Vec::new(), held_buttons: Vec::new(), last_pos: None }
+        }
+
+        fn flags(&self) -> u64 {
+            self.held_mods.iter().filter_map(|m| mac_modifier_flag(m)).fold(0, |a, b| a | b)
+        }
+
+        fn post(&self, event: CGEventRef) {
+            if event.is_null() {
+                return;
+            }
+            // SAFETY: event is a live CGEvent we created; posting
+            // does not take ownership, so release after.
+            unsafe {
+                CGEventPost(HID_EVENT_TAP, event);
+                CFRelease(event);
+            }
+        }
+
+        fn cursor(&self) -> (f64, f64) {
+            // SAFETY: CGEventCreate(null) makes an empty event whose
+            // location is the current cursor position.
+            unsafe {
+                let event = CGEventCreate(std::ptr::null_mut());
+                if event.is_null() {
+                    return self.last_pos.unwrap_or((0.0, 0.0));
+                }
+                let point = CGEventGetLocation(event);
+                CFRelease(event);
+                (point.x, point.y)
+            }
+        }
+
+        fn mouse_event(
+            &mut self,
+            event_type: u32,
+            button: u32,
+            pos: (f64, f64),
+            click_state: Option<i64>,
+            delta: Option<(i32, i32)>,
+        ) {
+            self.last_pos = Some(pos);
+            // SAFETY: source may be null (accepted); the event is
+            // posted and released in post().
+            let event = unsafe {
+                CGEventCreateMouseEvent(
+                    self.source,
+                    event_type,
+                    CGPoint { x: pos.0, y: pos.1 },
+                    button,
+                )
+            };
+            if event.is_null() {
+                return;
+            }
+            unsafe {
+                CGEventSetFlags(event, self.flags());
+                CGEventSetIntegerValueField(event, FIELD_BUTTON_NUMBER, button as i64);
+                if let Some(state) = click_state {
+                    CGEventSetIntegerValueField(event, FIELD_CLICK_STATE, state);
+                }
+                if let Some((dx, dy)) = delta {
+                    CGEventSetIntegerValueField(event, FIELD_DELTA_X, dx as i64);
+                    CGEventSetIntegerValueField(event, FIELD_DELTA_Y, dy as i64);
+                }
+            }
+            self.post(event);
+        }
+
+        fn key_event(&self, name: &str, down: bool, flags: u64) {
+            let Some(code) = mac_key_code(name) else { return };
+            // SAFETY: source may be null (accepted); posted+released.
+            let event = unsafe { CGEventCreateKeyboardEvent(self.source, code, down) };
+            if event.is_null() {
+                return;
+            }
+            unsafe { CGEventSetFlags(event, flags) };
+            self.post(event);
+        }
+
+        fn post_unicode(&self, units: &[u16]) {
+            if units.is_empty() {
+                return;
+            }
+            // Keycode 0 with a unicode string: the string is what
+            // lands, layout-independent. Down carries the string,
+            // up is a plain release.
+            // SAFETY: units is a valid UTF-16 slice for the call.
+            let down = unsafe { CGEventCreateKeyboardEvent(self.source, 0, true) };
+            if !down.is_null() {
+                unsafe {
+                    CGEventSetFlags(down, self.flags());
+                    CGEventKeyboardSetUnicodeString(down, units.len() as u64, units.as_ptr());
+                }
+                self.post(down);
+            }
+            let up = unsafe { CGEventCreateKeyboardEvent(self.source, 0, false) };
+            if !up.is_null() {
+                unsafe { CGEventSetFlags(up, self.flags()) };
+                self.post(up);
+            }
+        }
+    }
+
+    impl Drop for CoreGraphicsBackend {
+        fn drop(&mut self) {
+            if !self.source.is_null() {
+                // SAFETY: source came from CGEventSourceCreate and
+                // is released exactly once, here.
+                unsafe { CFRelease(self.source) };
+            }
+        }
+    }
+
+    impl InputBackend for CoreGraphicsBackend {
+        fn name(&self) -> &'static str {
+            "coregraphics"
+        }
+
+        fn move_rel(&mut self, dx: i32, dy: i32) {
+            if dx == 0 && dy == 0 {
+                return;
+            }
+            let (x, y) = self.cursor();
+            let pos = (x + dx as f64, y + dy as f64);
+            // While a button is held this is a drag, not a move —
+            // apps key text selection / window dragging off the type.
+            let (button, event_type) = match self.held_buttons.first() {
+                Some(held) => {
+                    let (number, _, _, dragged) = button_spec(held);
+                    (number, dragged)
+                }
+                None => (0, MOUSE_MOVED),
+            };
+            self.mouse_event(event_type, button, pos, None, Some((dx, dy)));
+        }
+
+        fn click(&mut self, button: &str, count: u32) {
+            // Hold briefly + click-state field, same reasoning as the
+            // other backends: zero-duration clicks get coalesced, and
+            // double-click recognition reads the click state.
+            let (number, down_type, up_type, _) = button_spec(button);
+            let pos = self.cursor();
+            for i in 0..count.clamp(1, 5) {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                self.mouse_event(down_type, number, pos, Some(i as i64 + 1), None);
+                std::thread::sleep(Duration::from_millis(40));
+                self.mouse_event(up_type, number, pos, Some(i as i64 + 1), None);
+            }
+        }
+
+        fn button(&mut self, button: &str, down: bool) {
+            let (number, down_type, up_type, _) = button_spec(button);
+            if down {
+                if !self.held_buttons.iter().any(|b| b == button) {
+                    self.held_buttons.push(button.to_string());
+                }
+            } else {
+                self.held_buttons.retain(|b| b != button);
+            }
+            let pos = self.cursor();
+            self.mouse_event(if down { down_type } else { up_type }, number, pos, Some(1), None);
+        }
+
+        fn scroll(&mut self, dx: i32, dy: i32) {
+            if dx == 0 && dy == 0 {
+                return;
+            }
+            // Line units, one notch per unit like REL_WHEEL /
+            // WHEEL_DELTA. Signs match the other backends: dy
+            // positive scrolls up, dx positive scrolls right.
+            // SAFETY: source may be null (accepted); posted+released.
+            let event = unsafe {
+                CGEventCreateScrollWheelEvent2(self.source, SCROLL_UNIT_LINE, 2, dy, dx, 0)
+            };
+            if event.is_null() {
+                return;
+            }
+            unsafe { CGEventSetFlags(event, self.flags()) };
+            self.post(event);
+        }
+
+        fn key(&mut self, name: &str) {
+            let parts: Vec<String> = name
+                .split('+')
+                .map(|p| normalize_key(p.trim()))
+                .filter(|p| !p.is_empty())
+                .collect();
+            let (mods, main) = match parts.split_last() {
+                Some((main, mods)) => (mods, Some(main.as_str())),
+                None => (&[][..], None),
+            };
+            // Press only modifiers that aren't already latched, and
+            // release only those — a combo must not undo a sticky
+            // latch the user is still holding.
+            let pressed: Vec<&str> = mods
+                .iter()
+                .map(|m| m.as_str())
+                .filter(|m| {
+                    mac_modifier_flag(m).is_some() && !self.held_mods.iter().any(|h| h == m)
+                })
+                .collect();
+            let mut flags = self.flags();
+            for modifier in mods {
+                if let Some(flag) = mac_modifier_flag(modifier) {
+                    flags |= flag;
+                }
+            }
+            if let Some(main) = main {
+                if let Some(flag) = mac_modifier_flag(main) {
+                    flags |= flag;
+                }
+            }
+            for modifier in &pressed {
+                self.key_event(modifier, true, flags);
+            }
+            if let Some(main) = main {
+                if mac_key_code(main).is_some() {
+                    self.key_event(main, true, flags);
+                    self.key_event(main, false, flags);
+                } else if main.chars().count() == 1 {
+                    // Unknown single char: send it as unicode text,
+                    // with the combo modifiers latched for the typing.
+                    for modifier in &pressed {
+                        self.held_mods.push(modifier.to_string());
+                    }
+                    self.type_text(main);
+                    self.held_mods.retain(|h| !pressed.contains(&h.as_str()));
+                }
+            }
+            for modifier in pressed.iter().rev() {
+                self.key_event(modifier, false, flags);
+            }
+        }
+
+        fn key_state(&mut self, name: &str, down: bool) {
+            let name = normalize_key(name);
+            if mac_modifier_flag(&name).is_some() {
+                if down {
+                    if !self.held_mods.contains(&name) {
+                        self.held_mods.push(name.clone());
+                    }
+                    let flags = self.flags();
+                    self.key_event(&name, true, flags);
+                } else {
+                    self.held_mods.retain(|h| h != &name);
+                    let flags = self.flags();
+                    self.key_event(&name, false, flags);
+                }
+            } else {
+                let flags = self.flags();
+                self.key_event(&name, down, flags);
+            }
+        }
+
+        fn media(&mut self, action: &str) {
+            let Some(key_type) = mac_media_key_type(action) else {
+                return; // e.g. stop: no NX key exists for it
+            };
+            post_media_key(key_type);
+        }
+
+        fn release_all(&mut self) {
+            let pos = self.cursor();
+            let buttons = std::mem::take(&mut self.held_buttons);
+            for button in &buttons {
+                let (number, _, up_type, _) = button_spec(button);
+                self.mouse_event(up_type, number, pos, Some(1), None);
+            }
+            let mods = std::mem::take(&mut self.held_mods);
+            for modifier in mods.iter().rev() {
+                self.key_event(modifier, false, 0);
+            }
+        }
+
+        fn type_text(&mut self, text: &str) {
+            // Unicode-string events, chunked small (long strings in
+            // one event are unreliable) and never splitting a
+            // surrogate pair. Enter/tab stay real key events.
+            let mut chunk: Vec<u16> = Vec::new();
+            for ch in text.chars() {
+                match ch {
+                    '\n' | '\r' | '\t' => {
+                        self.post_unicode(&chunk);
+                        chunk.clear();
+                        let name = if ch == '\t' { "tab" } else { "enter" };
+                        let flags = self.flags();
+                        self.key_event(name, true, flags);
+                        self.key_event(name, false, flags);
+                    }
+                    _ => {
+                        let mut buf = [0u16; 2];
+                        let units = ch.encode_utf16(&mut buf);
+                        if chunk.len() + units.len() > 16 {
+                            self.post_unicode(&chunk);
+                            chunk.clear();
+                        }
+                        chunk.extend_from_slice(units);
+                    }
+                }
+            }
+            self.post_unicode(&chunk);
+        }
+    }
+
+    /// Media keys via NSSystemDefined aux-control-buttons events:
+    /// data1 packs the NX key type and down (0xa) / up (0xb) state.
+    /// The CGEvent belongs to the NSEvent, so it is posted but not
+    /// released; an autorelease pool scopes the NSEvent's lifetime
+    /// (server threads have no pool of their own).
+    fn post_media_key(key_type: i64) {
+        type Send0 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+        type SendEvent = unsafe extern "C" fn(
+            *mut c_void,
+            *mut c_void,
+            u64,
+            CGPoint,
+            u64,
+            f64,
+            i64,
+            *mut c_void,
+            i16,
+            i64,
+            i64,
+        ) -> *mut c_void;
+        // SAFETY: objc_msgSend is cast to each selector's exact
+        // signature before calling, as the arm64 ABI requires.
+        unsafe {
+            let send0: Send0 = std::mem::transmute(objc_msgSend as *const ());
+            let send_event: SendEvent = std::mem::transmute(objc_msgSend as *const ());
+            let pool_class = objc_getClass(b"NSAutoreleasePool\0".as_ptr());
+            let event_class = objc_getClass(b"NSEvent\0".as_ptr());
+            if pool_class.is_null() || event_class.is_null() {
+                return;
+            }
+            let pool = send0(
+                send0(pool_class, sel_registerName(b"alloc\0".as_ptr())),
+                sel_registerName(b"init\0".as_ptr()),
+            );
+            let make_event = sel_registerName(
+                b"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:\0"
+                    .as_ptr(),
+            );
+            let cg_event_sel = sel_registerName(b"CGEvent\0".as_ptr());
+            for state in [0xa_i64, 0xb] {
+                let data1 = (key_type << 16) | (state << 8);
+                let event = send_event(
+                    event_class,
+                    make_event,
+                    14, // NSSystemDefined
+                    CGPoint { x: 0.0, y: 0.0 },
+                    0xa00,
+                    0.0,
+                    0,
+                    std::ptr::null_mut(),
+                    8, // NX_SUBTYPE_AUX_CONTROL_BUTTONS
+                    data1,
+                    -1,
+                );
+                if !event.is_null() {
+                    let cg_event = send0(event, cg_event_sel);
+                    if !cg_event.is_null() {
+                        CGEventPost(HID_EVENT_TAP, cg_event);
+                    }
+                }
+            }
+            if !pool.is_null() {
+                send0(pool, sel_registerName(b"drain\0".as_ptr()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mac_key_code, mac_media_key_type, mac_modifier_flag};
+
+    #[test]
+    fn mac_key_codes_are_the_ansi_kvk_values() {
+        assert_eq!(mac_key_code("a"), Some(0));
+        assert_eq!(mac_key_code("z"), Some(6));
+        assert_eq!(mac_key_code("1"), Some(18));
+        assert_eq!(mac_key_code("enter"), Some(36));
+        assert_eq!(mac_key_code("space"), Some(49));
+        assert_eq!(mac_key_code("backspace"), Some(51));
+        assert_eq!(mac_key_code("esc"), Some(53));
+        assert_eq!(mac_key_code("super"), Some(55)); // Command
+        assert_eq!(mac_key_code("shift"), Some(56));
+        assert_eq!(mac_key_code("alt"), Some(58)); // Option
+        assert_eq!(mac_key_code("ctrl"), Some(59));
+        assert_eq!(mac_key_code("f1"), Some(122));
+        assert_eq!(mac_key_code("f12"), Some(111));
+        assert_eq!(mac_key_code("left"), Some(123));
+        assert_eq!(mac_key_code("up"), Some(126));
+        // Media keys are NX events, not keycodes.
+        assert_eq!(mac_key_code("mute"), None);
+        assert_eq!(mac_key_code("nope"), None);
+    }
+
+    #[test]
+    fn mac_covers_every_key_name_the_page_can_send() {
+        // Same names key_code() (Linux) knows; only the media keys
+        // may be missing, they go through mac_media_key_type.
+        let names = [
+            "esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=",
+            "backspace", "tab", "q", "w", "e", "r", "t", "y", "u", "i", "o",
+            "p", "[", "]", "enter", "ctrl", "a", "s", "d", "f", "g", "h", "j",
+            "k", "l", ";", "'", "`", "shift", "\\", "z", "x", "c", "v", "b",
+            "n", "m", ",", ".", "/", "alt", "space", "up", "down", "left",
+            "right", "home", "end", "pageup", "pagedown", "delete", "insert",
+            "super", "capslock", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+            "f8", "f9", "f10", "f11", "f12",
+        ];
+        for name in names {
+            assert!(mac_key_code(name).is_some(), "no mac keycode for {name}");
+        }
+    }
+
+    #[test]
+    fn mac_modifier_flags_are_distinct_bits() {
+        let flags = ["shift", "ctrl", "alt", "super", "capslock"]
+            .iter()
+            .map(|name| mac_modifier_flag(name).unwrap())
+            .collect::<Vec<_>>();
+        for (i, flag) in flags.iter().enumerate() {
+            assert_eq!(flag.count_ones(), 1);
+            assert!(!flags[..i].contains(flag));
+        }
+        assert_eq!(mac_modifier_flag("a"), None);
+    }
+
+    #[test]
+    fn mac_media_key_types_are_the_nx_values() {
+        assert_eq!(mac_media_key_type("volume_up"), Some(0));
+        assert_eq!(mac_media_key_type("volume_down"), Some(1));
+        assert_eq!(mac_media_key_type("volume_mute"), Some(7));
+        assert_eq!(mac_media_key_type("play_pause"), Some(16));
+        assert_eq!(mac_media_key_type("next_track"), Some(17));
+        assert_eq!(mac_media_key_type("prev_track"), Some(18));
+        assert_eq!(mac_media_key_type("stop"), None); // no NX stop key
     }
 }

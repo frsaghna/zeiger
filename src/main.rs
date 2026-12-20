@@ -7,8 +7,9 @@
 //!
 //! Rust rewrite of the Python prototype (kept in python/zeiger.py as
 //! reference): same CLI, same routes, same phone UI, one static binary.
-//! Input injection on Linux goes through /dev/uinput (Wayland/Hyprland
-//! and X11). Other platforms log events for now (see README roadmap).
+//! Input injection: /dev/uinput on Linux (Wayland/Hyprland and X11),
+//! SendInput on Windows, CoreGraphics on macOS (Accessibility
+//! permission required there; startup says so when it's missing).
 
 mod backend;
 mod clipboard;
@@ -340,6 +341,10 @@ fn cmd_start(args: StartArgs) -> i32 {
     let daemon_child = env::var_os("ZEIGER_DAEMON_CHILD").is_some();
     if !daemon_child {
         firewall::ensure_firewall(args.port, args.no_firewall_prompt);
+        // macOS Accessibility check, here in the foreground parent:
+        // the daemon child's stderr goes to the log file, where a
+        // permission warning would never be seen.
+        backend::check_platform_permission();
     }
     let token = args
         .token

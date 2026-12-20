@@ -135,10 +135,11 @@ zeiger
 
 ### Build from source
 
-Requirements: Rust 1.70+ (`cargo`). Linux for real input injection (see
-[Platform support](#platform-support)), write access to `/dev/uinput`
-(usually: be in the `input` group), and optionally `wl-copy`/`wl-paste`
-(Wayland) or `xclip`/`xsel` (X11) for clipboard.
+Requirements: Rust 1.70+ (`cargo`). Per platform (see
+[Platform support](#platform-support)): Linux wants write access to
+`/dev/uinput` (usually: be in the `input` group) and optionally
+`wl-copy`/`wl-paste` (Wayland) or `xclip`/`xsel` (X11) for clipboard;
+macOS wants the Accessibility permission below; Windows wants nothing.
 
 ```sh
 git clone https://github.com/frsaghna/zeiger
@@ -261,11 +262,14 @@ not a promise:
   background. (Still TCP underneath — true UDP-style unreliable
   delivery would need WebRTC; WebSocket is the feel upgrade that fits
   a browser page with no install.)
-- **Input injection (Linux)**: a virtual device on `/dev/uinput`, ioctls
-  issued directly — works on Wayland (Hyprland) and X11 alike. Without
-  uinput access, zeiger logs events instead of injecting them and says so.
-  macOS (`CoreGraphics`) backend plugs into the
-  same trait; they currently log.
+- **Input injection**: one trait, three backends, all direct FFI/ioctls,
+  no crates. Linux: a virtual device on `/dev/uinput` — works on
+  Wayland (Hyprland) and X11 alike; without uinput access zeiger logs
+  events instead of injecting them and says so. Windows: `SendInput`.
+  macOS: CoreGraphics `CGEvent`s (mouse incl. side buttons, line-unit
+  scroll both axes, ANSI keycodes + modifier flags, unicode-string
+  typing, NX system-defined media keys). Super is Command and Alt is
+  Option there.
 - **Clipboard**: `wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on X11,
   `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
   plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
@@ -346,14 +350,24 @@ AP/client isolation on the router).
 | Linux (Wayland) | ✅ | ✅ `/dev/uinput` | ✅ `wl-copy`/`wl-paste` |
 | Linux (X11) | ✅ | ✅ `/dev/uinput` | ✅ `xclip`/`xsel` |
 | Windows | ✅ | ✅ `SendInput` | ✅ Win32 clipboard |
-| macOS | ✅ | 🚧 logged, not injected | ✅ `pbcopy`/`pbpaste` |
+| macOS | ✅ | ✅ CoreGraphics `CGEvent` | ✅ `pbcopy`/`pbpaste` |
 
 Release binaries are built by GitHub Actions for Linux x86_64, Windows
-x86_64, and macOS arm64 + x86_64 on every `v*` tag. macOS
-(`CoreGraphics`) injection is the remaining backend roadmap item; the
-trait it plugs into already exists. On Windows, typing uses
-`KEYEVENTF_UNICODE`, so emoji/non-ASCII text works without a layout
-dance. The phone side works in any modern mobile browser.
+x86_64, and macOS arm64 + x86_64 on every `v*` tag. Typing is
+layout-independent on Windows (`KEYEVENTF_UNICODE`) and macOS
+(`CGEventKeyboardSetUnicodeString`), so emoji/non-ASCII text works
+without a layout dance. The phone side works in any modern mobile
+browser.
+
+**macOS permission (one time):** posting synthetic events needs the
+Accessibility permission, and macOS silently drops events without it.
+On first run zeiger checks, asks macOS to prompt, and prints the path:
+System Settings > Privacy & Security > Accessibility — enable your
+terminal app (Terminal / iTerm / VS Code, whichever you ran `zeiger`
+from; the permission belongs to that app), then run `zeiger` again.
+Clipboard works without it. Also say Allow if macOS asks about
+incoming network connections. There is no media "stop" key on Mac
+keyboards, so the stop button is a no-op there.
 
 ## zeiger vs AirPad
 
@@ -367,7 +381,7 @@ shortcuts, F-keys, media keys, text streaming, settings — into a web
 page, and strips everything else to a skeleton: one binary, one
 command, one QR scan, nothing installed on the phone, no tray icon.
 What it gives up (for now): TLS, auto-discovery, trusted-device
-identity, macOS injection, native phone app. What it gains:
+identity, native phone app. What it gains:
 starting it takes one word, and the whole server is a few thousand
 lines you can read in one sitting.
 
@@ -379,18 +393,21 @@ surface. What works: background daemon + QR pairing, token auth,
 trackpad move/tap/double-tap/tap-hold-drag, two-finger scroll with
 inertia (cursor deliberately has none), three-finger tap/swipes,
 sticky modifiers, shortcuts, F-keys, media keys, text streaming
-(US layout; emoji/non-ASCII via Linux `Ctrl+Shift+U` entry, which some
-apps ignore), clipboard both ways on Linux/Wayland, phone settings,
-firewall first-run prompt.
+(US layout for combos; emoji/non-ASCII via Linux `Ctrl+Shift+U` entry,
+which some apps ignore, and layout-independent unicode events on
+Windows/macOS), clipboard both ways, phone settings, firewall
+first-run prompt. Input injection on all three desktop platforms.
 
-Stubbed or missing: macOS input injection, TLS, auto-discovery,
-autostart on boot, native phone app, non-US keyboard layouts (key
-combos; typed text is layout-independent on Windows).
+Stubbed or missing: TLS, auto-discovery, autostart on boot, native
+phone app, non-US keyboard layouts (key combos; typed text is
+layout-independent on Windows/macOS).
 
 ## Roadmap
 
 1. TLS with a self-signed cert pinned by the QR code.
-2. macOS (`CoreGraphics`) injection backend. (Windows `SendInput` landed in 0.8.0.)
+2. ~~macOS (`CoreGraphics`) injection backend.~~ Landed in 0.9.0
+   (Windows `SendInput` in 0.8.0). Homebrew tap can follow now that
+   the Mac backend exists.
 3. Autostart (`systemd --user` unit / Windows startup) + packaging
    (`cargo install zeiger`, AUR, winget).
 4. QR stays the way in — scanning is the elegance, and the alternative
