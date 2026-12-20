@@ -171,6 +171,12 @@ pub const PAGE: &str = r##"<!doctype html>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
 const status = document.getElementById("status");
+// Bottom status line has two owners: one-off messages (clipboard,
+// errors) and transport state. Track which, so a reconnect can
+// clear a stale "socket dropped" without eating a real message.
+let statusIsTransport = false;
+function showStatus(msg){ statusIsTransport = false; status.textContent = msg; }
+function transportStatus(msg){ statusIsTransport = true; status.textContent = msg; }
 const $ = id => document.getElementById(id);
 
 // ---------- settings (AirPad SettingsScreen, web edition) ----------
@@ -196,24 +202,40 @@ const buzz = () => { if (S.haptics && navigator.vibrate) navigator.vibrate(10); 
 // fall back to the old HTTP POST pump and WS retries in the
 // background; ordering within each transport is preserved.
 let ws = null, wsOpen = false, wsRetryMs = 500, backendName = "";
+// Single source of truth for transport: header (paintConn) and
+// the bottom status line both render from this, never separately.
+// Kaf's anomaly: drop set bottom "socket dropped — HTTP fallback"
+// and header http, reconnect set header ws but bottom stayed stale.
+let transport = "connecting"; // connecting | ws | http | lost | badtoken
+function setTransport(t){
+  transport = t;
+  wsOpen = t === "ws";
+  paintConn();
+  // Recovered: a transport-owned bottom message is now stale.
+  if ((t === "ws" || t === "http") && statusIsTransport) {
+    status.textContent = ""; statusIsTransport = false;
+  }
+}
 function connectWs(){
   let sock;
   try {
     sock = ws = new WebSocket("ws://" + location.host + "/api/ws?t=" + encodeURIComponent(token));
   } catch(e) { scheduleWsRetry(); return; }
-  sock.onopen = () => { wsOpen = true; wsRetryMs = 500; paintConn(); };
+  sock.onopen = () => { wsRetryMs = 500; setTransport("ws"); };
   sock.onmessage = e => {
     try {
       const d = JSON.parse(e.data);
-      if (!d.ok) status.textContent = d.error || "event failed";
+      if (!d.ok) showStatus(d.error || "event failed");
     } catch(err) {}
   };
   // onerror is always followed by onclose; retry only there,
   // or we'd open two sockets.
   sock.onerror = () => { try { sock.close(); } catch(e) {} };
   sock.onclose = () => {
-    if (wsOpen) status.textContent = "socket dropped — HTTP fallback";
-    wsOpen = false; paintConn(); scheduleWsRetry();
+    const wasOpen = wsOpen;
+    setTransport(backendName ? "http" : "connecting");
+    if (wasOpen) transportStatus("socket dropped — HTTP fallback");
+    scheduleWsRetry();
   };
 }
 function scheduleWsRetry(){
@@ -221,8 +243,10 @@ function scheduleWsRetry(){
   wsRetryMs = Math.min(wsRetryMs * 2, 5000);
 }
 function paintConn(){
-  $("conn").textContent = backendName
-    ? ("● live · " + (wsOpen ? "ws" : "http") + " · " + backendName)
+  $("conn").textContent =
+    transport === "badtoken" ? "bad token" :
+    transport === "lost" ? "○ offline — retrying" :
+    backendName ? ("● live · " + transport + " · " + backendName)
     : "connecting…";
 }
 connectWs();
@@ -245,11 +269,14 @@ async function pump(){
     await fetch("/api/event?t=" + encodeURIComponent(token), {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({events: batch}), keepalive: true});
+    if (transport === "lost") setTransport("http");
   } catch(e) {
-    // A dropped batch is a dropped click. Retry once, in order,
+    // A dropped batch is a dropped click. Retry once, in order
+    // (flag on the NEW array: concat drops custom props, and
+    // losing it retried forever, never reaching "connection lost"),
     // before anything queued after it.
-    if (!batch.retried) { batch.retried = true; queue = batch.concat(queue); }
-    else status.textContent = "connection lost";
+    if (!batch.retried) { queue = batch.concat(queue); queue.retried = true; }
+    else { setTransport("lost"); transportStatus("connection lost"); }
   }
   sending = false; pump();
 }
@@ -290,10 +317,11 @@ async function ping(){
     const r = await fetch("/api/ping?t=" + encodeURIComponent(token));
     const d = await r.json();
     if (d.ok) {
-      backendName = d.backend; paintConn();
+      backendName = d.backend;
+      if (!wsOpen && transport !== "http") setTransport("http"); else paintConn();
       $("about").textContent = "zeiger " + d.version + " · " + d.backend;
-    } else $("conn").textContent = "bad token";
-  } catch(e) { $("conn").textContent = "○ offline — retrying"; }
+    } else setTransport("badtoken");
+  } catch(e) { if (!wsOpen) setTransport("lost"); }
 }
 ping(); setInterval(ping, 5000);
 
@@ -536,17 +564,17 @@ $("clipToPc").onclick = async () => {
   if (!value && navigator.clipboard?.readText) {
     try { value = await navigator.clipboard.readText(); } catch(e) {}
   }
-  if (!value) { status.textContent = "paste into the box first (browser blocked clipboard read)"; return; }
+  if (!value) { showStatus("paste into the box first (browser blocked clipboard read)"); return; }
   post({type:"clipboard_set", text:value});
-  status.textContent = "sent to PC clipboard — paste there"; buzz();
+  showStatus("sent to PC clipboard — paste there"); buzz();
 };
 $("clipFromPc").onclick = async () => {
   const r = await fetch("/api/clipboard?t=" + encodeURIComponent(token));
   const d = await r.json();
   clip.value = d.text ?? "";
   try { await navigator.clipboard.writeText(clip.value);
-        status.textContent = "copied to phone clipboard"; }
-  catch(e) { status.textContent = "PC clipboard shown above — copy it manually"; }
+        showStatus("copied to phone clipboard"); }
+  catch(e) { showStatus("PC clipboard shown above — copy it manually"); }
   buzz();
 };
 
