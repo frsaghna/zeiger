@@ -300,16 +300,13 @@ toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.l
 const pad = $("pad");
 // Tap thresholds, macOS-trackpad generous: a human tap on glass is
 // often 300-450ms with centroid drift, and rejecting it feels broken.
-// Drift compensation is capped at 2 CURSOR px (Kaf's call).
-// v0.3.1-v0.3.3 undid the whole posted move before a tap click so
-// it landed where the cursor was when the finger landed; every
-// threshold for "drift vs aim" still ate real aims — a few dozen
-// cursor px is only ~8-12 finger px after gain, and a finger
-// rolling back on lift made even a 20px aim look like drift
-// (Kaf: snap-back, twice). Now at most 2 cursor px is ever undone
-// (cursor px, not finger px: that's what the user sees, and gain
-// varies) — enough to settle tap jitter, never enough to eat an
-// aim. Everything beyond 2px sticks. Tap classification uses the
+// NO drift compensation (Kaf: "try no drag compensation").
+// v0.3.1-v0.3.4 undid posted moves before a tap click (whole
+// move, then capped at 2 cursor px) so it landed where the
+// cursor was when the finger landed; every version ate real
+// aims (snap-back). Now nothing is ever undone: a drifty tap
+// clicks at the drifted point, like a real trackpad, and every
+// aiming adjustment sticks in full. Tap classification uses the
 // MAX displacement (moved), never final displacement, so lift
 // roll-back can't reclassify an aim as a tap. A slow or dwelled
 // aim-sized release is just an aim — no click, adjustment sticks.
@@ -332,15 +329,12 @@ const AIM_DWELL_MS = 150;
 // then <= 5, a slow tiny aim grabbed mid-aim. 3px: deliberate hold
 // only, small aiming strokes cancel it.
 const HOLD_STILL_SLOP = 3;
-// Max drift compensation before a tap click / drag grab, in
-// cursor px per axis. Hard cap, whatever the finger did.
-const COMPENSATE_MAX = 2;
 const DOUBLE_TAP_MS = 250, DOUBLE_TAP_RADIUS = 40, HOLD_MS = 550;
 // A second finger down for less than this is a graze, not a
 // two-finger tap; it must not turn a left click into a right click.
 const GRAZE_MS = 70;
 let touches = new Map(), maxFingers = 0, startT = 0, moved = 0;
-let postedDx = 0, postedDy = 0, fingerDurations = [], lastAimT = 0;
+let fingerDurations = [], lastAimT = 0;
 let accX = 0, accY = 0;
 let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
@@ -377,16 +371,9 @@ function cancelHold(){
   if (holdTimer !== null) clearTimeout(holdTimer);
   holdTimer = null;
 }
-function compensateDrift(){
-  const cx = Math.max(-COMPENSATE_MAX, Math.min(COMPENSATE_MAX, -postedDx));
-  const cy = Math.max(-COMPENSATE_MAX, Math.min(COMPENSATE_MAX, -postedDy));
-  if (cx || cy) post({type:"move", dx:cx, dy:cy});
-  postedDx = postedDy = 0;
-}
 function beginDrag(){
   if (dragging) return;
   dragging = true;
-  compensateDrift();
   post({type:"button", button:"left", state:"down"});
   buzz();
 }
@@ -400,7 +387,7 @@ pad.addEventListener("touchstart", e => {
     maxFingers = 0; moved = 0; threeFired = false;
     twoDx = twoDy = 0; twoMode = null; twoFired = false;
     startT = Date.now(); accX = accY = 0;
-    postedDx = postedDy = 0; fingerDurations = []; lastAimT = 0;
+    fingerDurations = []; lastAimT = 0;
   }
   for (const t of e.changedTouches)
     touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY, t0:Date.now()});
@@ -446,7 +433,7 @@ pad.addEventListener("touchmove", e => {
     moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
     if (moved > HOLD_STILL_SLOP) lastAimT = Date.now(); // aiming, not still
     if (moved > HOLD_STILL_SLOP) cancelHold(); // it's a move, not a hold
-    if (dx || dy) { post({type:"move", dx, dy}); postedDx += dx; postedDy += dy; }
+    if (dx || dy) post({type:"move", dx, dy});
     touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
   } else if (touches.size === 2) {
     // Two-finger scroll, both axes. Natural (the default) = content
@@ -543,7 +530,6 @@ function endGesture(e){
     lastTapEnd = 0;
   } else if (tapLike && !threeFired) {
     const btn = fingers === 3 ? "middle" : fingers === 2 ? "right" : "left";
-    compensateDrift(); // at most 2 cursor px, never the whole aim
     post({type:"click", button:btn, count:1}); buzz();
     if (btn === "left") {
       const t = e.changedTouches[0];

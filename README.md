@@ -177,7 +177,7 @@ the Python version, so swapping binaries keeps your answer.
 | Gesture | Action |
 | --- | --- |
 | Drag one finger | Move cursor (acceleration, no inertia) |
-| Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count; drift compensation capped at 2 cursor px — small aiming adjustments always stick, no snap-back) |
+| Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count; no drift compensation — aiming adjustments always stick in full, no snap-back) |
 | Double-tap | Double click |
 | Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move (drag windows are tight on purpose — second touch within 250ms near the tap, or a deliberate still hold — so a forgiving tap never becomes an accidental grab) |
 | Two-finger drag ↑ / ↓ | Scroll, both axes (inertia on flick) |
