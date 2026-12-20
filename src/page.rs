@@ -338,33 +338,99 @@ document.querySelectorAll("[data-media]").forEach(b => b.onclick = () => {
 });
 
 // ---------- text streaming ----------
+// Stream diffs the field against what was already sent. Problem:
+// once the field is empty, phone-keyboard backspace deletes
+// nothing locally, so no input event fires and the PC never hears
+// it (Kaf's bug). Fix, three layers: (1) a zero-width sentinel
+// always sits at the front while streaming, so backspace at the
+// start always deletes *something* and fires input; (2)
+// beforeinput deleteContentBackward/Forward at the boundary is
+// captured and forwarded; (3) real keydown Backspace/Delete/
+// arrows (desktop browsers, some Android keyboards) forwarded
+// when the field has nothing local to act on. Layers don't
+// double-fire: preventDefault in keydown/beforeinput stops the
+// later events, and the sentinel path only runs when neither did.
 const text = $("text");
+const SENTINEL = "\u200b";
 let streaming = false, lastStream = "";
+function streamValue() {  // field content without the sentinel
+  return text.value.startsWith(SENTINEL) ? text.value.slice(1) : text.value;
+}
+function streamSeed() {   // (re)plant sentinel, keep streamed text
+  const v = streamValue();
+  text.value = SENTINEL + v; lastStream = v;
+}
+function streamClear() { text.value = streaming ? SENTINEL : ""; lastStream = ""; }
 $("streamToggle").onclick = () => {
-  streaming = !streaming; lastStream = text.value;
+  streaming = !streaming;
   $("streamToggle").textContent = "stream: " + (streaming ? "on" : "off");
   $("streamToggle").classList.toggle("on", streaming);
-  if (streaming) text.focus();
+  if (streaming) { streamSeed(); text.focus(); }
+  else text.value = streamValue();
 };
 text.addEventListener("input", () => {
   if (!streaming) return;
-  const v = text.value;
+  if (!text.value.startsWith(SENTINEL)) {
+    // Sentinel eaten: backspace at the very start (field looked
+    // empty), or select-all-delete. Forward the deletion(s).
+    const v = text.value;
+    if (v === "" || v === lastStream) {
+      const n = v === "" ? Math.max(1, lastStream.length) : 1;
+      for (let k = 0; k < n; k++) post({type:"key", key:"backspace"});
+      text.value = SENTINEL + (v === "" ? "" : v);
+      lastStream = v === "" ? "" : v;
+    } else {  // paste/autocorrect replaced the whole field
+      text.value = SENTINEL + v;
+      let i = 0;
+      while (i < Math.min(v.length, lastStream.length) && v[i] === lastStream[i]) i++;
+      for (let n = lastStream.length - i; n > 0; n--) post({type:"key", key:"backspace"});
+      if (v.length > i) post({type:"type", text:v.slice(i)});
+      lastStream = v;
+    }
+    return;
+  }
+  const v = streamValue();
   let i = 0;
   while (i < Math.min(v.length, lastStream.length) && v[i] === lastStream[i]) i++;
   for (let n = lastStream.length - i; n > 0; n--) post({type:"key", key:"backspace"});
   if (v.length > i) post({type:"type", text:v.slice(i)});
   lastStream = v;
 });
+text.addEventListener("beforeinput", e => {
+  if (!streaming) return;
+  const atStart = text.selectionStart <= 1 && text.selectionEnd <= 1;
+  const atEnd = text.selectionStart >= text.value.length;
+  if (e.inputType === "deleteContentBackward" && atStart) {
+    e.preventDefault(); post({type:"key", key:"backspace"});
+  } else if (e.inputType === "deleteContentForward" && atEnd) {
+    e.preventDefault(); post({type:"key", key:"delete"});
+  }
+});
 $("sendText").onclick = () => {
-  if (text.value) post({type:"type", text:text.value});
-  text.value = ""; lastStream = "";
+  if (!streaming && text.value) post({type:"type", text:text.value});
+  streamClear();  // streaming: already on the PC, just clear
 };
 $("sendEnter").onclick = () => {
-  if (text.value) post({type:"type", text:text.value});
+  if (!streaming && text.value) post({type:"type", text:text.value});
   post({type:"key", key:"enter"});
-  text.value = ""; lastStream = "";
+  streamClear();
 };
-text.addEventListener("keydown", e => { if (e.key === "Enter") $("sendEnter").click(); });
+const STREAM_KEYS = {Delete:"delete", ArrowLeft:"left", ArrowRight:"right",
+  ArrowUp:"up", ArrowDown:"down", Home:"home", End:"end",
+  PageUp:"pageup", PageDown:"pagedown", Escape:"esc", Tab:"tab"};
+text.addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); $("sendEnter").click(); return; }
+  if (!streaming) return;
+  const atStart = text.selectionStart <= 1 && text.selectionEnd <= 1;
+  const atEnd = text.selectionStart >= text.value.length;
+  if (e.key === "Backspace" && atStart) {
+    e.preventDefault(); post({type:"key", key:"backspace"});
+  } else if (STREAM_KEYS[e.key] &&
+             (streamValue() === "" || (e.key === "Delete" && atEnd))) {
+    // Nothing local for the key to act on: it's for the PC.
+    e.preventDefault(); post({type:"key", key:STREAM_KEYS[e.key]});
+  }
+});
 
 // ---------- clipboard ----------
 const clip = $("clip");

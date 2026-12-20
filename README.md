@@ -71,6 +71,8 @@ Tray GUIs suck.
   one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
   Ctrl+Alt+T), F1–F12, and text streaming: type on the phone keyboard
   (emoji included) and watch it land on the PC, live or on send.
+  In stream mode the phone keyboard's backspace keeps deleting on
+  the PC even when the phone field is already empty.
 - **Media** — play/pause, next/prev, stop, volume up/down/mute.
 - **Clipboard both ways** — copy on the phone, paste on the PC;
   copy on the PC, paste on the phone.
