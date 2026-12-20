@@ -154,7 +154,7 @@ pub const PAGE: &str = r##"<!doctype html>
     <input type="range" id="sens" min="0.5" max="2.5" step="0.1"></div>
   <div class="set"><span>natural scrolling</span><button id="setNatural"></button></div>
   <div class="set"><span>scroll inertia</span><button id="setScrollInertia"></button></div>
-  <div class="set"><span>three-finger swipes</span><button id="setThree"></button></div>
+  <div class="set"><span>three-finger swipes<br><small style="color:var(--dim)">desktop preset — hyprland is the default</small></span><button id="setThree"></button></div>
   <div class="set"><span>haptic feedback</span><button id="setHaptics"></button></div>
   <div class="set"><span>keep screen on</span><button id="setWake"></button></div>
   <div class="set"><span>light theme</span><button id="setTheme"></button></div>
@@ -181,12 +181,25 @@ const $ = id => document.getElementById(id);
 
 // ---------- settings (AirPad SettingsScreen, web edition) ----------
 const S = Object.assign(
-  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false},
+  {sens:1.0, natural:true, scrollInertia:true, three:true, threePreset:"hyprland", haptics:true, wake:false, light:false},
   // v2: the natural-scroll sign was inverted in v1, so a stored
   // toggle would preserve the old felt direction. Fresh defaults
   // (natural on) apply once; settings re-save under the new key.
   JSON.parse(localStorage.getItem("zeiger-settings-v2") || "{}"));
 function saveS(){ localStorage.setItem("zeiger-settings-v2", JSON.stringify(S)); }
+// Three-finger swipe presets. The original combos are Kaf's Hyprland
+// bindings — on GNOME/KDE/Windows they do something else or nothing,
+// so they're a named preset now, not a silent assumption. "none"
+// disables swipes (three-finger tap = middle click still works).
+const THREE_PRESETS = {
+  hyprland: {left:"super+tab", right:"super+shift+tab", up:"super+space", down:"super+s"},
+  gnome:    {left:"super+pagedown", right:"super+pageup", up:"super", down:"escape"},
+  kde:      {left:"super+ctrl+right", right:"super+ctrl+left", up:"super+w", down:"super+d"},
+  none:     null,
+};
+if (!THREE_PRESETS.hasOwnProperty(S.threePreset)) S.threePreset = "hyprland";
+if (S.three === false && !JSON.parse(localStorage.getItem("zeiger-settings-v2") || "{}").threePreset)
+  S.threePreset = "none"; // migrate the old on/off toggle
 const buzz = () => { if (S.haptics && navigator.vibrate) navigator.vibrate(10); };
 
 // ---------- transport: WebSocket first, HTTP fallback ----------
@@ -594,7 +607,14 @@ $("sens").oninput = e => {
 };
 toggleBtn("setNatural", "natural");
 toggleBtn("setScrollInertia", "scrollInertia");
-toggleBtn("setThree", "three");
+{ // preset cycler: hyprland -> gnome -> kde -> none
+  const order = Object.keys(THREE_PRESETS), el = $("setThree");
+  const paint = () => { el.textContent = S.threePreset;
+    el.classList.toggle("on", S.threePreset !== "none"); };
+  el.onclick = () => { S.threePreset = order[(order.indexOf(S.threePreset) + 1) % order.length];
+    S.three = S.threePreset !== "none"; saveS(); paint(); buzz(); };
+  paint();
+}
 toggleBtn("setHaptics", "haptics");
 let wakeLock = null;
 async function applyWake(){
@@ -789,7 +809,7 @@ pad.addEventListener("touchmove", e => {
       scrollVelY = 0.7 * scrollVelY + 0.3 * (dy / dt * 16.7);
       lastScrollT = now;
     }
-  } else if (touches.size === 3 && S.three && threeStart && !threeFired) {
+  } else if (touches.size === 3 && THREE_PRESETS[S.threePreset] && threeStart && !threeFired) {
     for (const t of e.changedTouches) {
       const prev = touches.get(t.identifier);
       if (prev) touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
@@ -799,10 +819,12 @@ pad.addEventListener("touchmove", e => {
     const ay = pts.reduce((a,p)=>a+p.y,0)/3 - threeStart.y;
     if (Math.max(Math.abs(ax), Math.abs(ay)) >= 45) {
       threeFired = true; moved += 50;
-      // AirPad's Hyprland mappings.
+      // Desktop preset combos (Hyprland by default — see
+      // THREE_PRESETS; SET tab cycles hyprland/gnome/kde/none).
+      const preset = THREE_PRESETS[S.threePreset];
       const key = Math.abs(ax) > Math.abs(ay)
-        ? (ax < 0 ? "super+tab" : "super+shift+tab")
-        : (ay < 0 ? "super+space" : "super+s");
+        ? (ax < 0 ? preset.left : preset.right)
+        : (ay < 0 ? preset.up : preset.down);
       post({type:"key", key}); buzz();
     }
   }

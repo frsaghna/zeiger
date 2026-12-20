@@ -66,7 +66,7 @@ Tray GUIs suck.
   two-finger scroll on both axes (scrolling *does* keep inertia),
   two-finger swipe left/right for back/forward like mouse side buttons,
   two-finger tap for right-click, three-finger tap for middle-click,
-  three-finger swipes for workspaces, plus holdable left/mid/right buttons.
+  three-finger swipes for workspaces (desktop preset in SET — Hyprland combos by default, GNOME/KDE/none selectable), plus holdable left/mid/right buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
   one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
   Ctrl+Alt+T), F1–F12, and stream-only typing: type on the phone keyboard
@@ -78,7 +78,7 @@ Tray GUIs suck.
   copy on the PC, paste on the phone.
 - **Settings on the phone** — sensitivity, natural scrolling (on by
   default: content follows your fingers, macOS-style), scroll
-  inertia, three-finger swipes, haptics, keep-screen-on, light theme.
+  inertia, three-finger swipe desktop preset, haptics, keep-screen-on, light theme.
   Saved in the browser, no account.
 - **QR pairing** — random per-run token encoded in the QR; every route
   requires it. The QR is rendered by the binary itself, true
@@ -123,9 +123,12 @@ install -m755 zeiger-linux-x86_64 ~/.local/bin/zeiger
 
 ### Arch Linux (AUR)
 
-zeiger already running (pid 1430981). `zeiger stop` first.
-
 Beta binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
+
+```sh
+yay -S zeiger-bin   # or: paru -S zeiger-bin
+zeiger
+```
 
 ### Build from source
 
@@ -197,8 +200,7 @@ the Python version, so swapping binaries keeps your answer.
 | Two-finger swipe ← / → | Back / forward, like mouse side buttons (`BTN_SIDE` / `BTN_EXTRA`). Horizontal-dominant drags axis-lock to swipe instead of horizontal scroll; fires once per swipe |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
-| Three-finger swipe ← / → | Next / previous workspace (`Super+Tab` / `Super+Shift+Tab`) |
-| Three-finger swipe ↑ / ↓ | Launcher (`Super+Space`) / scratchpad (`Super+S`) |
+| Three-finger swipe ← / → / ↑ / ↓ | Desktop preset key combos — **Hyprland defaults** out of the box (`Super+Tab` / `Super+Shift+Tab` workspace, `Super+Space` launcher, `Super+S` scratchpad). These are compositor-specific: on GNOME/KDE/Windows they do something different or nothing, so pick your desktop in the SET tab (see below) |
 | `left` / `mid` / `right` buttons | Tap to click, hold to keep held |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
 | MOUSE tab | Holdable buttons, sticky modifiers, navigation keys |
@@ -207,8 +209,21 @@ the Python version, so swapping binaries keeps your answer.
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard to the phone |
-| SET tab | Sensitivity, scrolling, haptics, theme, wake lock |
+| SET tab | Sensitivity, scrolling, three-finger desktop preset, haptics, theme, wake lock |
 | Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content — works from the clipboard box too, tap there still edits) |
+
+Three-finger swipe presets (SET tab → "three-finger swipes", cycles
+hyprland → gnome → kde → none, saved on the phone). The combos are
+just keystrokes — what they *do* depends on your desktop's bindings,
+so if you've rebound yours, the preset names are a starting point,
+not a promise:
+
+| Preset | ← | → | ↑ | ↓ |
+| --- | --- | --- | --- | --- |
+| hyprland (default) | `Super+Tab` | `Super+Shift+Tab` | `Super+Space` | `Super+S` |
+| gnome | `Super+PageDown` | `Super+PageUp` | `Super` (overview) | `Esc` |
+| kde | `Super+Ctrl+Right` | `Super+Ctrl+Left` | `Super+W` (overview) | `Super+D` (show desktop) |
+| none | — | — | — | — (swipes off; three-finger tap still middle-clicks) |
 
 ## How it works
 
