@@ -131,9 +131,60 @@ const S = Object.assign(
 function saveS(){ localStorage.setItem("zeiger-settings-v2", JSON.stringify(S)); }
 const buzz = () => { if (S.haptics && navigator.vibrate) navigator.vibrate(10); };
 
-// ---------- transport: batched events, heartbeat ----------
+// ---------- transport: WebSocket first, HTTP fallback ----------
+// AirPad feels stable because native UDP drops stale move packets
+// invisibly; HTTP POST batches queue behind TCP retransmits and
+// stutter. WebSocket is the upgrade that fits a browser page:
+// one persistent socket, no per-batch request cost. Moves/scroll
+// coalesce at rAF (~60Hz): deltas SUM into one packet per frame
+// (relative moves must not lose distance), and if the socket is
+// backed up the stale packet is dropped, latest wins. Clicks,
+// keys, buttons are reliable: they flush pending moves first,
+// then send immediately, in order. If the socket fails, events
+// fall back to the old HTTP POST pump and WS retries in the
+// background; ordering within each transport is preserved.
+let ws = null, wsOpen = false, wsRetryMs = 500, backendName = "";
+function connectWs(){
+  let sock;
+  try {
+    sock = ws = new WebSocket("ws://" + location.host + "/api/ws?t=" + encodeURIComponent(token));
+  } catch(e) { scheduleWsRetry(); return; }
+  sock.onopen = () => { wsOpen = true; wsRetryMs = 500; paintConn(); };
+  sock.onmessage = e => {
+    try {
+      const d = JSON.parse(e.data);
+      if (!d.ok) status.textContent = d.error || "event failed";
+    } catch(err) {}
+  };
+  // onerror is always followed by onclose; retry only there,
+  // or we'd open two sockets.
+  sock.onerror = () => { try { sock.close(); } catch(e) {} };
+  sock.onclose = () => {
+    if (wsOpen) status.textContent = "socket dropped — HTTP fallback";
+    wsOpen = false; paintConn(); scheduleWsRetry();
+  };
+}
+function scheduleWsRetry(){
+  setTimeout(connectWs, wsRetryMs);
+  wsRetryMs = Math.min(wsRetryMs * 2, 5000);
+}
+function paintConn(){
+  $("conn").textContent = backendName
+    ? ("● live · " + (wsOpen ? "ws" : "http") + " · " + backendName)
+    : "connecting…";
+}
+connectWs();
+// Heartbeat: browsers can't send WS ping frames, so a noop event
+// keeps the socket (and the server's read timeout) happy.
+setInterval(() => {
+  if (wsOpen) ws.send(JSON.stringify({events:[{type:"noop"}]}));
+}, 25000);
+
 let queue = [], sending = false;
-function post(ev){ queue.push(ev); pump(); }
+function sendBatch(events){
+  if (wsOpen) { ws.send(JSON.stringify({events})); return; }
+  queue.push(...events); pump();
+}
 async function pump(){
   if (sending || !queue.length) return;
   sending = true;
@@ -150,12 +201,46 @@ async function pump(){
   }
   sending = false; pump();
 }
+
+// Moves/scroll: coalesce to one packet per animation frame.
+let pendMove = null, pendScroll = null, frameScheduled = false;
+function flushPending(){
+  frameScheduled = false;
+  const events = [];
+  if (pendMove && (pendMove.dx || pendMove.dy)) events.push({type:"move", ...pendMove});
+  if (pendScroll && (pendScroll.dx || pendScroll.dy)) events.push({type:"scroll", ...pendScroll});
+  pendMove = pendScroll = null;
+  if (!events.length) return;
+  // Backed-up socket: this packet is already stale. Drop it;
+  // the next frame carries fresher deltas. (Reliable events
+  // never take this path.)
+  if (wsOpen && ws.bufferedAmount > 65536) return;
+  sendBatch(events);
+}
+function post(ev){
+  if (ev.type === "move" || ev.type === "scroll") {
+    const pend = ev.type === "move"
+      ? (pendMove ??= {dx:0, dy:0}) : (pendScroll ??= {dx:0, dy:0});
+    pend.dx += ev.dx; pend.dy += ev.dy;
+    if (!frameScheduled) {
+      frameScheduled = true;
+      requestAnimationFrame(flushPending);
+    }
+    return;
+  }
+  // Reliable + ordered: pending moves land before the click/key
+  // that depends on cursor position.
+  flushPending();
+  sendBatch([ev]);
+}
 async function ping(){
   try {
     const r = await fetch("/api/ping?t=" + encodeURIComponent(token));
     const d = await r.json();
-    $("conn").textContent = d.ok ? ("● live · " + d.backend) : "bad token";
-    if (d.ok) $("about").textContent = "zeiger " + d.version + " · " + d.backend;
+    if (d.ok) {
+      backendName = d.backend; paintConn();
+      $("about").textContent = "zeiger " + d.version + " · " + d.backend;
+    } else $("conn").textContent = "bad token";
   } catch(e) { $("conn").textContent = "○ offline — retrying"; }
 }
 ping(); setInterval(ping, 5000);

@@ -1,6 +1,6 @@
 [package]
 name = "zeiger"
-version = "0.3.6"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.70"
 license = "MIT"
@@ -8,7 +8,8 @@ description = "Terminal-first phone trackpad/keyboard/clipboard. One command, QR
 repository = "https://github.com/frsaghna/zeiger"
 
 # Minimal on purpose: QR encoding is the one thing not worth hand-rolling.
-# HTTP, JSON, daemonizing, uinput and token generation are std/hand-rolled.
+# HTTP, WebSocket, JSON, daemonizing, uinput and token generation
+# are std/hand-rolled (SHA-1+base64 for the WS handshake included).
 [dependencies]
 qrcode = { version = "0.14", default-features = false }
 

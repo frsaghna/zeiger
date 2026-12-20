@@ -18,7 +18,7 @@ right-click, type text, and push/pull the clipboard between phone and PC.
 
 ```
 $ zeiger
-zeiger 0.3.0 — scan with your phone (same Wi-Fi):
+zeiger 0.4.0 — scan with your phone (same Wi-Fi):
 
   █▀▀▀▀▀█ ▄▀ ▄█▀▄ █▀▀▀▀▀█
   █ ███ █ ▀▄█▀▄▀  █ ███ █
@@ -132,8 +132,9 @@ ln -s "$PWD/target/release/zeiger" ~/.local/bin/zeiger
 ```
 
 Dependencies are kept near-zero on purpose: the `qrcode` crate, and
-`libc` on Unix. HTTP, JSON, daemonizing, uinput ioctls and token
-generation are std/hand-rolled.
+`libc` on Unix. HTTP, WebSocket, JSON, daemonizing, uinput ioctls and
+token generation are std/hand-rolled — including SHA-1 + base64 for
+the WebSocket handshake, which is ~100 lines and not worth a crate.
 
 ### Python reference version
 
@@ -201,7 +202,7 @@ the Python version, so swapping binaries keeps your answer.
 │   terminal  │ ───────────▶ │  phone browser   │
 │   zeiger    │              │  control page    │
 └──────┬──────┘              └────────┬─────────┘
-       │ backgrounds                  │ HTTP + token
+       │ backgrounds                  │ WebSocket + token
        ▼                              ▼
 ┌────────────────────────────────────────────────┐
 │  zeiger — single Rust binary, std TcpListener  │
@@ -212,9 +213,21 @@ the Python version, so swapping binaries keeps your answer.
   (virtual mouse+keyboard)      (Wayland clipboard)
 ```
 
-- **Server**: hand-rolled HTTP/1.1 on `std::net::TcpListener`, thread per
-  connection, keep-alive. Routes: `GET /` (phone page), `GET /api/ping`,
-  `GET /api/clipboard`, `POST /api/event` (batched events).
+- **Server**: hand-rolled HTTP/1.1 + WebSocket (RFC 6455) on
+  `std::net::TcpListener`, thread per connection, keep-alive. Routes:
+  `GET /` (phone page), `GET /api/ping`, `GET /api/clipboard`,
+  `POST /api/event` (batched events), `GET /api/ws` (WebSocket upgrade,
+  token checked first).
+- **Transport**: events ride one persistent WebSocket — no per-batch
+  HTTP request cost, no queueing behind retransmits. Moves/scroll
+  coalesce client-side at ~60Hz (deltas summed into one packet per
+  frame; a backed-up socket drops the stale packet, latest wins).
+  Clicks/keys/buttons are reliable and ordered: pending moves flush
+  first, then the event sends immediately. If the socket fails, the
+  page falls back to `POST /api/event` and retries the socket in the
+  background. (Still TCP underneath — true UDP-style unreliable
+  delivery would need WebRTC; WebSocket is the feel upgrade that fits
+  a browser page with no install.)
 - **Input injection (Linux)**: a virtual device on `/dev/uinput`, ioctls
   issued directly — works on Wayland (Hyprland) and X11 alike. Without
   uinput access, zeiger logs events instead of injecting them and says so.
@@ -225,8 +238,8 @@ the Python version, so swapping binaries keeps your answer.
   plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
   first. That is a browser rule, not a zeiger bug; HTTPS would fix it.
 - **Phone UI**: one self-contained page (dark OLED or light), tabbed
-  pad / keys / media / clipboard / settings. Events are batched
-  client-side; held buttons/modifiers are released if the page hides.
+  pad / keys / media / clipboard / settings. Held buttons/modifiers
+  are released if the page hides.
 
 ## Security model
 

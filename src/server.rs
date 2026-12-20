@@ -4,12 +4,18 @@
 //!   GET  /api/ping      {"ok": true, "version": ..., "backend": ...}
 //!   GET  /api/clipboard {"ok": true, "text": ...}
 //!   POST /api/event     {"events": [...]} or a single event object
-//! Every route requires the pairing token (?t= or X-Zeiger-Token).
+//!   GET  /api/ws        WebSocket upgrade; same event JSON per
+//!                       message, ack JSON back. The page prefers
+//!                       this (persistent, no per-batch HTTP cost)
+//!                       and falls back to POST /api/event.
+//! Every route requires the pairing token (?t= or X-Zeiger-Token),
+//! checked before the WebSocket upgrade too.
 
 use crate::backend::{make_backend, InputBackend};
 use crate::clipboard;
 use crate::json::{self, Value};
 use crate::page::PAGE;
+use crate::ws;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -164,6 +170,10 @@ fn handle_connection(stream: TcpStream, server: &Server) {
     let mut reader = BufReader::new(stream);
     let mut writer = write_half;
     while let Some(request) = read_request(&mut reader) {
+        if is_ws_upgrade(&request) {
+            handle_ws(&mut reader, &mut writer, server, &request);
+            break; // the socket is a WebSocket now (or rejected); no keep-alive
+        }
         let keep_alive = match request.header("connection") {
             Some(value) if value.eq_ignore_ascii_case("close") => false,
             Some(value) if value.eq_ignore_ascii_case("keep-alive") => true,
@@ -189,6 +199,91 @@ fn handle_connection(stream: TcpStream, server: &Server) {
             || !keep_alive
         {
             break;
+        }
+    }
+}
+
+fn is_ws_upgrade(request: &Request) -> bool {
+    let path = request.target.split('?').next().unwrap_or("");
+    request.method == "GET"
+        && path == "/api/ws"
+        && request
+            .header("upgrade")
+            .map(|v| v.eq_ignore_ascii_case("websocket"))
+            .unwrap_or(false)
+        && request
+            .header("connection")
+            .map(|v| {
+                v.split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+            })
+            .unwrap_or(false)
+}
+
+/// Token from ?t= or X-Zeiger-Token, same for HTTP and the WS upgrade
+/// (browsers can't set headers on a WebSocket, so the page uses ?t=).
+fn given_token(request: &Request) -> String {
+    let query = request.target.split_once('?').map(|(_, q)| q).unwrap_or("");
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == "t")
+        .map(|(_, value)| percent_decode(value))
+        .filter(|value| !value.is_empty())
+        .or_else(|| request.header("x-zeiger-token").map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn handle_ws(
+    reader: &mut BufReader<TcpStream>,
+    writer: &mut TcpStream,
+    server: &Server,
+    request: &Request,
+) {
+    let reject = |writer: &mut TcpStream, code: u16, message: &str| {
+        let (_, _, body) = error_json(code, message);
+        let head = format!(
+            "HTTP/1.1 {code} Error\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = writer.write_all(head.as_bytes());
+        let _ = writer.write_all(&body);
+        let _ = writer.flush();
+    };
+    if !token_matches(&given_token(request), &server.token) {
+        reject(writer, 401, "bad or missing token");
+        return;
+    }
+    let Some(key) = request.header("sec-websocket-key") else {
+        reject(writer, 400, "missing Sec-WebSocket-Key");
+        return;
+    };
+    if request.header("sec-websocket-version") != Some("13") {
+        reject(writer, 400, "unsupported WebSocket version");
+        return;
+    }
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        ws::accept_key(key)
+    );
+    if writer.write_all(response.as_bytes()).is_err() || writer.flush().is_err() {
+        return;
+    }
+    // The page heartbeats a noop every 25s; 90s of silence = dead.
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(90)));
+    while let Some(message) = ws::read_message(reader, writer) {
+        match message {
+            ws::Message::Text(payload) => {
+                let (_, ack) = process_events(server, &payload);
+                if ws::write_text(writer, &ack).is_err() {
+                    break;
+                }
+            }
+            ws::Message::Close => break,
         }
     }
 }
@@ -250,19 +345,8 @@ fn route(server: &Server, request: &Request) -> (u16, &'static str, Vec<u8>) {
     if request.method != "GET" && request.method != "POST" {
         return error_json(501, "not implemented");
     }
-    let (path, query) = match request.target.split_once('?') {
-        Some((path, query)) => (path, query),
-        None => (request.target.as_str(), ""),
-    };
-    let given_token = query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| *key == "t")
-        .map(|(_, value)| percent_decode(value))
-        .filter(|value| !value.is_empty())
-        .or_else(|| request.header("x-zeiger-token").map(str::to_string))
-        .unwrap_or_default();
-    if !token_matches(&given_token, &server.token) {
+    let path = request.target.split('?').next().unwrap_or("");
+    if !token_matches(&given_token(request), &server.token) {
         return error_json(401, "bad or missing token");
     }
 
@@ -292,12 +376,24 @@ fn route(server: &Server, request: &Request) -> (u16, &'static str, Vec<u8>) {
 }
 
 fn handle_events(server: &Server, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
+    let (code, body) = process_events(server, body);
+    json_response(code, body)
+}
+
+/// Shared by POST /api/event and WebSocket messages: identical JSON
+/// in, identical ack JSON out.
+fn process_events(server: &Server, body: &[u8]) -> (u16, String) {
     let payload = if body.is_empty() {
         Value::Obj(Vec::new())
     } else {
         match json::parse(body) {
             Ok(value) => value,
-            Err(exc) => return error_json(400, &exc),
+            Err(exc) => {
+                return (
+                    400,
+                    format!("{{\"ok\": false, \"error\": {}}}", json::quote(&exc)),
+                )
+            }
         }
     };
     // Python: events = payload.get("events") or [payload]
@@ -308,10 +404,16 @@ fn handle_events(server: &Server, body: &[u8]) -> (u16, &'static str, Vec<u8>) {
     let count = events.len();
     for event in &events {
         if let Err(message) = handle_event(server, event) {
-            return error_json(400, &message);
+            return (
+                400,
+                format!(
+                    "{{\"ok\": false, \"error\": {}}}",
+                    json::quote(&message)
+                ),
+            );
         }
     }
-    json_response(200, format!("{{\"ok\": true, \"handled\": {count}}}"))
+    (200, format!("{{\"ok\": true, \"handled\": {count}}}"))
 }
 
 fn event_int(event: &Value, key: &str) -> Result<i32, String> {
@@ -384,6 +486,10 @@ fn handle_event(server: &Server, event: &Value) -> Result<(), String> {
                 return Err(format!("unknown media action: '{action}'"));
             }
             server.backend.lock().unwrap().media(&action);
+        }
+        Some("noop") => {
+            // WebSocket heartbeat from the page; keeps the socket
+            // (and NAT/firewall state) alive. No input.
         }
         Some("release_all") => {
             server.backend.lock().unwrap().release_all();

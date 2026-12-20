@@ -18,6 +18,7 @@ mod page;
 mod paths;
 mod qr;
 mod server;
+mod ws;
 
 use std::env;
 use std::fs;
