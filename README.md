@@ -121,6 +121,12 @@ One file, nothing else to install. Put it somewhere on your `PATH` as
 install -m755 zeiger-linux-x86_64 ~/.local/bin/zeiger
 ```
 
+### Arch Linux (AUR)
+
+zeiger already running (pid 1430981). `zeiger stop` first.
+
+Beta binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
+
 ### Build from source
 
 Requirements: Rust 1.70+ (`cargo`). Linux for real input injection (see
