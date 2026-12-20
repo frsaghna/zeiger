@@ -73,7 +73,8 @@ Tray GUIs suck.
 - **Media** — play/pause, next/prev, stop, volume up/down/mute.
 - **Clipboard both ways** — copy on the phone, paste on the PC;
   copy on the PC, paste on the phone.
-- **Settings on the phone** — sensitivity, natural scrolling, scroll
+- **Settings on the phone** — sensitivity, natural scrolling (on by
+  default: content follows your fingers, macOS-style), scroll
   inertia, three-finger swipes, haptics, keep-screen-on, light theme.
   Saved in the browser, no account.
 - **QR pairing** — random per-run token encoded in the QR; every route
@@ -175,7 +176,7 @@ the Python version, so swapping binaries keeps your answer.
 | Gesture | Action |
 | --- | --- |
 | Drag one finger | Move cursor (acceleration, no inertia) |
-| Tap | Left click |
+| Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count, drift is compensated so the click lands where the cursor was) |
 | Double-tap | Double click |
 | Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move |
 | Two-finger drag | Scroll, both axes (inertia on flick) |

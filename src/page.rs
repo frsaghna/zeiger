@@ -124,8 +124,11 @@ const $ = id => document.getElementById(id);
 // ---------- settings (AirPad SettingsScreen, web edition) ----------
 const S = Object.assign(
   {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false},
-  JSON.parse(localStorage.getItem("zeiger-settings") || "{}"));
-function saveS(){ localStorage.setItem("zeiger-settings", JSON.stringify(S)); }
+  // v2: the natural-scroll sign was inverted in v1, so a stored
+  // toggle would preserve the old felt direction. Fresh defaults
+  // (natural on) apply once; settings re-save under the new key.
+  JSON.parse(localStorage.getItem("zeiger-settings-v2") || "{}"));
+function saveS(){ localStorage.setItem("zeiger-settings-v2", JSON.stringify(S)); }
 const buzz = () => { if (S.haptics && navigator.vibrate) navigator.vibrate(10); };
 
 // ---------- transport: batched events, heartbeat ----------
@@ -139,7 +142,12 @@ async function pump(){
     await fetch("/api/event?t=" + encodeURIComponent(token), {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({events: batch}), keepalive: true});
-  } catch(e) { status.textContent = "connection lost"; }
+  } catch(e) {
+    // A dropped batch is a dropped click. Retry once, in order,
+    // before anything queued after it.
+    if (!batch.retried) { batch.retried = true; queue = batch.concat(queue); }
+    else status.textContent = "connection lost";
+  }
   sending = false; pump();
 }
 async function ping(){
@@ -290,11 +298,21 @@ toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.l
 // ---------- touchpad gestures ----------
 // Cursor: acceleration + sub-pixel, NO inertia. Scroll: inertia yes.
 const pad = $("pad");
-// AirPad thresholds (250ms/6px native) loosened for glass + browser
-// touch sampling: a human tap is often ~300ms with centroid jitter.
-const TAP_MS = 350, TAP_SLOP = 14;
+// Tap thresholds, macOS-trackpad generous: a human tap on glass is
+// often 300-450ms with centroid drift, and rejecting it feels broken.
+// Drift is safe to forgive because a tap first posts a compensating
+// move back to where the cursor was when the finger landed (see
+// postedDx/postedDy), so the click lands where the user aimed.
+// HOLD_MS stays below TAP_MS on purpose: a still press always does
+// something — tap, or hold-grab whose release is a click — never a
+// dead zone where the press is neither.
+const TAP_MS = 500, TAP_SLOP = 24;
 const DOUBLE_TAP_MS = 350, DOUBLE_TAP_RADIUS = 56, HOLD_MS = 400;
+// A second finger down for less than this is a graze, not a
+// two-finger tap; it must not turn a left click into a right click.
+const GRAZE_MS = 70;
 let touches = new Map(), maxFingers = 0, startT = 0, moved = 0;
+let postedDx = 0, postedDy = 0, fingerDurations = [];
 let accX = 0, accY = 0;
 let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
@@ -325,9 +343,14 @@ function cancelHold(){
   if (holdTimer !== null) clearTimeout(holdTimer);
   holdTimer = null;
 }
+function undoPostedMove(){
+  if (postedDx || postedDy) post({type:"move", dx:-postedDx, dy:-postedDy});
+  postedDx = postedDy = 0;
+}
 function beginDrag(){
   if (dragging) return;
   dragging = true;
+  undoPostedMove(); // grab where the cursor was, not where drift took it
   post({type:"button", button:"left", state:"down"});
   buzz();
 }
@@ -340,9 +363,10 @@ pad.addEventListener("touchstart", e => {
     // leaving it set used to kill every later tap).
     maxFingers = 0; moved = 0; threeFired = false;
     startT = Date.now(); accX = accY = 0;
+    postedDx = postedDy = 0; fingerDurations = [];
   }
   for (const t of e.changedTouches)
-    touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY});
+    touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY, t0:Date.now()});
   maxFingers = Math.max(maxFingers, touches.size);
   if (touches.size === 1 && maxFingers === 1) {
     const t = e.changedTouches[0];
@@ -384,16 +408,20 @@ pad.addEventListener("touchmove", e => {
     accX -= dx; accY -= dy;
     moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
     if (moved > 10) cancelHold(); // it's a move, not a hold
-    if (dx || dy) post({type:"move", dx, dy});
+    if (dx || dy) { post({type:"move", dx, dy}); postedDx += dx; postedDy += dy; }
     touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
   } else if (touches.size === 2) {
-    // Two-finger scroll, both axes. Natural = content follows fingers.
-    const sign = S.natural ? -1 : 1;
+    // Two-finger scroll, both axes. Natural (the default) = content
+    // follows fingers, macOS-style: drag down, content moves down,
+    // which is wheel-up (REL_WHEEL positive) on the backend. This
+    // sign was inverted, so "natural" felt traditional.
+    const sign = S.natural ? 1 : -1;
     let sumX = 0, sumY = 0, n = 0;
     for (const t of e.changedTouches) {
       const prev = touches.get(t.identifier);
       if (!prev) continue;
       sumX += t.clientX - prev.x; sumY += t.clientY - prev.y; n++;
+      moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
       touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
     }
     if (!n) return;
@@ -408,7 +436,6 @@ pad.addEventListener("touchmove", e => {
       scrollVelY = 0.7 * scrollVelY + 0.3 * (dy / dt * 16.7);
       lastScrollT = now;
     }
-    moved += 10;
   } else if (touches.size === 3 && S.three && threeStart && !threeFired) {
     for (const t of e.changedTouches) {
       const prev = touches.get(t.identifier);
@@ -428,25 +455,33 @@ pad.addEventListener("touchmove", e => {
   }
 }, {passive:false});
 
-pad.addEventListener("touchend", e => {
+function endGesture(e){
   e.preventDefault();
   // Final displacement of the lifted finger (AirPad's totalDisplacement),
   // captured before deleting it from the map.
   let endDisp = moved;
   for (const t of e.changedTouches) {
     const p = touches.get(t.identifier);
-    if (p) endDisp = Math.hypot(t.clientX - p.sx, t.clientY - p.sy);
+    if (p) {
+      endDisp = Math.hypot(t.clientX - p.sx, t.clientY - p.sy);
+      fingerDurations.push(Date.now() - p.t0);
+    }
     touches.delete(t.identifier);
   }
   if (touches.size > 0) return;
   cancelHold();
+  // Fingers that were only down a moment were grazes, not part of
+  // the tap. If every finger was brief, it was a fast real tap.
+  const solid = fingerDurations.filter(d => d >= GRAZE_MS).length;
+  const fingers = solid > 0 ? Math.min(solid, maxFingers) : maxFingers;
   const quick = Date.now() - startT <= TAP_MS;
-  const still = maxFingers === 1 ? endDisp <= TAP_SLOP : moved <= TAP_SLOP;
+  const still = fingers === 1 ? endDisp <= TAP_SLOP : moved <= TAP_SLOP;
   if (dragging) {
     endDrag();
     lastTapEnd = 0;
   } else if (quick && still && !threeFired) {
-    const btn = maxFingers === 3 ? "middle" : maxFingers === 2 ? "right" : "left";
+    const btn = fingers === 3 ? "middle" : fingers === 2 ? "right" : "left";
+    undoPostedMove(); // click where the cursor was when the finger landed
     post({type:"click", button:btn, count:1}); buzz();
     if (btn === "left") {
       const t = e.changedTouches[0];
@@ -456,12 +491,12 @@ pad.addEventListener("touchend", e => {
     startScrollInertia();
   }
   maxFingers = 0; threeStart = null; threeFired = false;
-}, {passive:false});
-
-pad.addEventListener("touchcancel", () => {
-  touches.clear(); maxFingers = 0; threeFired = false;
-  cancelHold(); endDrag();
-});
+}
+pad.addEventListener("touchend", endGesture, {passive:false});
+// A cancel (browser/system interrupting the touch) used to silently
+// eat the tap. With touch-action:none it is rare; if the gesture was
+// still tap-shaped, honour it exactly like a touchend.
+pad.addEventListener("touchcancel", endGesture, {passive:false});
 
 // Never leave a button/modifier held when the page goes away.
 function releaseAll(){
