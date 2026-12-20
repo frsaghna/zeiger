@@ -15,6 +15,7 @@ use crate::backend::{make_backend, InputBackend};
 use crate::clipboard;
 use crate::json::{self, Value};
 use crate::page::PAGE;
+use crate::typing;
 use crate::ws;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -24,6 +25,40 @@ use std::time::Duration;
 pub struct Server {
     token: String,
     backend: Mutex<Box<dyn InputBackend>>,
+    auto_keyboard: bool,
+    /// (typing mode, window class) — heuristic, see typing.rs.
+    typing: Mutex<(bool, String)>,
+    /// Live WebSocket writers for server->phone broadcasts.
+    ws_clients: Mutex<Vec<Arc<Mutex<TcpStream>>>>,
+}
+
+impl Server {
+    /// Typing-mode transition from the watcher: remember it (new
+    /// phones get current state on connect) and broadcast to all
+    /// connected phones. Dead sockets are pruned on write error.
+    fn set_typing(&self, on: bool, class: &str) {
+        {
+            let mut state = self.typing.lock().unwrap();
+            if state.0 == on {
+                state.1 = class.to_string();
+                return;
+            }
+            *state = (on, class.to_string());
+        }
+        let message = typing_message(on, class);
+        self.ws_clients
+            .lock()
+            .unwrap()
+            .retain(|client| ws::write_text(client, &message).is_ok());
+    }
+}
+
+fn typing_message(on: bool, class: &str) -> String {
+    format!(
+        "{{\"type\": \"typing\", \"on\": {}, \"class\": {}}}",
+        on,
+        json::quote(class)
+    )
 }
 
 /// Bind, announce, run `on_bound` (the daemon writes its pidfile there,
@@ -32,6 +67,7 @@ pub fn serve(
     host: &str,
     port: u16,
     token: String,
+    auto_keyboard: bool,
     on_bound: impl FnOnce(),
 ) -> io::Result<()> {
     let backend = make_backend();
@@ -43,7 +79,15 @@ pub fn serve(
     let server = Arc::new(Server {
         token,
         backend: Mutex::new(backend),
+        auto_keyboard,
+        typing: Mutex::new((false, String::new())),
+        ws_clients: Mutex::new(Vec::new()),
     });
+    if auto_keyboard {
+        // Feature-detected inside: Hyprland IPC or a quiet no-op.
+        let watcher_server = Arc::clone(&server);
+        typing::spawn_watcher(move |on, class| watcher_server.set_typing(on, class));
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -275,17 +319,32 @@ fn handle_ws(
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(90)));
-    while let Some(message) = ws::read_message(reader, writer) {
+    // Register for typing-mode broadcasts; send current state at
+    // once so a phone joining mid-terminal-session knows.
+    let Ok(shared) = writer.try_clone().map(Mutex::new).map(Arc::new) else {
+        return;
+    };
+    server.ws_clients.lock().unwrap().push(Arc::clone(&shared));
+    if server.auto_keyboard {
+        let (on, class) = server.typing.lock().unwrap().clone();
+        let _ = ws::write_text(&shared, &typing_message(on, &class));
+    }
+    while let Some(message) = ws::read_message(reader, &shared) {
         match message {
             ws::Message::Text(payload) => {
                 let (_, ack) = process_events(server, &payload);
-                if ws::write_text(writer, &ack).is_err() {
+                if ws::write_text(&shared, &ack).is_err() {
                     break;
                 }
             }
             ws::Message::Close => break,
         }
     }
+    server
+        .ws_clients
+        .lock()
+        .unwrap()
+        .retain(|client| !Arc::ptr_eq(client, &shared));
 }
 
 fn json_response(code: u16, body: String) -> (u16, &'static str, Vec<u8>) {
@@ -357,9 +416,12 @@ fn route(server: &Server, request: &Request) -> (u16, &'static str, Vec<u8>) {
             json_response(
                 200,
                 format!(
-                    "{{\"ok\": true, \"version\": {}, \"backend\": {}}}",
+                    "{{\"ok\": true, \"version\": {}, \"backend\": {}, \
+                     \"auto_keyboard\": {}, \"typing\": {}}}",
                     json::quote(crate::VERSION),
-                    json::quote(backend.name())
+                    json::quote(backend.name()),
+                    server.auto_keyboard,
+                    server.typing.lock().unwrap().0
                 ),
             )
         }

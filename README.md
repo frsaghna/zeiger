@@ -168,11 +168,42 @@ terminal QR (the Rust binary renders its own). New work happens in Rust.
 | `zeiger start --no-qr` | Print only the URL, no QR |
 | `zeiger start --no-firewall-prompt` | Never prompt about the firewall |
 | `zeiger start --token <token>` | Fixed pairing token instead of random |
+| `zeiger start --no-auto-keyboard` | Disable typing-mode keyboard auto-pop (below) |
 
 Bare flags work too (`zeiger --port 53321`), as do `--port=53321` and
 unambiguous prefixes (`--fore` for `--foreground`).
 
 Environment: `ZEIGER_NO_FIREWALL_PROMPT=1` also skips the firewall prompt.
+`ZEIGER_AUTO_KEYBOARD=0` disables auto-keyboard;
+`ZEIGER_TYPING_CLASSES=app1,app2` adds window classes that count as
+typing mode.
+
+### Auto-keyboard (typing mode, heuristic)
+
+Focus a terminal, editor, launcher or chat app on the PC and zeiger
+tells the phone "typing mode": the phone tries to pop its keyboard,
+and dismisses it when focus leaves. One less click — when it works.
+
+Honest limits, because there are two:
+
+- **PC side is a heuristic, not text-field detection.** True
+  text-field focus on Wayland is only visible to the seat's input
+  method (`zwp_input_method_v2`), there is exactly one per seat, and
+  fcitx5/IBus already holds that slot — zeiger taking it would break
+  your IME. So zeiger watches Hyprland's IPC socket for the focused
+  window *class* instead. Terminals/editors/launchers/chat count;
+  browsers deliberately don't (a focused browser is not a focused
+  input bar). Hyprland only; on Windows/macOS/X11/other compositors
+  it is a silent no-op and nothing else changes.
+- **Phone side is best-effort.** Browsers only open the virtual
+  keyboard from a user gesture, and the VirtualKeyboard API needs a
+  secure context (zeiger is plain HTTP on your LAN). The page tries
+  `focus()` + `virtualKeyboard.show()` anyway and tells you if it
+  was blocked; the ⌨ tap always works. If your browser allows it,
+  the click is saved; if not, nothing is worse than before.
+
+Opt out with `--no-auto-keyboard`, `ZEIGER_AUTO_KEYBOARD=0`, or the
+SET tab toggle on the phone.
 
 State lives in `~/.local/state/zeiger/` (pid, log) and
 `~/.config/zeiger/state.json` (remembered firewall answer) — shared with
@@ -200,7 +231,7 @@ the Python version, so swapping binaries keeps your answer.
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard to the phone |
-| SET tab | Sensitivity, scrolling, haptics, theme, wake lock |
+| SET tab | Sensitivity, scrolling, haptics, theme, wake lock, auto keyboard |
 
 ## How it works
 

@@ -14,6 +14,7 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::Mutex;
 
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// Same cap as HTTP bodies: clipboard_set can be ~100k chars.
@@ -38,7 +39,7 @@ pub fn accept_key(client_key: &str) -> String {
 /// back to HTTP).
 pub fn read_message(
     reader: &mut BufReader<TcpStream>,
-    writer: &mut TcpStream,
+    writer: &Mutex<TcpStream>,
 ) -> Option<Message> {
     let mut assembled: Vec<u8> = Vec::new();
     let mut assembling = false;
@@ -124,11 +125,13 @@ fn read_frame(reader: &mut BufReader<TcpStream>) -> Option<(bool, u8, Vec<u8>)> 
 }
 
 /// Server frames are never masked.
-pub fn write_text(writer: &mut TcpStream, text: &str) -> io::Result<()> {
+pub fn write_text(writer: &Mutex<TcpStream>, text: &str) -> io::Result<()> {
     write_frame(writer, 0x1, text.as_bytes())
 }
 
-fn write_frame(writer: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+/// One lock per frame: acks, pongs and server broadcasts (typing
+/// mode) share the socket and must never interleave mid-frame.
+fn write_frame(writer: &Mutex<TcpStream>, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut head = Vec::with_capacity(10);
     head.push(0x80 | opcode);
     match payload.len() {
@@ -142,9 +145,10 @@ fn write_frame(writer: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result
             head.extend_from_slice(&(n as u64).to_be_bytes());
         }
     }
-    writer.write_all(&head)?;
-    writer.write_all(payload)?;
-    writer.flush()
+    head.extend_from_slice(payload);
+    let mut stream = writer.lock().unwrap();
+    stream.write_all(&head)?;
+    stream.flush()
 }
 
 // ---------- SHA-1 (FIPS 180-1), handshake only ----------

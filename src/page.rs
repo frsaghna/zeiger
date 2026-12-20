@@ -144,6 +144,7 @@ pub const PAGE: &str = r##"<!doctype html>
   <div class="set"><span>haptic feedback</span><button id="setHaptics"></button></div>
   <div class="set"><span>keep screen on</span><button id="setWake"></button></div>
   <div class="set"><span>light theme</span><button id="setTheme"></button></div>
+  <div class="set"><span>auto keyboard (typing mode)</span><button id="setAutoKb"></button></div>
   <h3>ABOUT</h3>
   <div class="set"><span id="about">zeiger</span></div>
 </section>
@@ -162,7 +163,7 @@ const $ = id => document.getElementById(id);
 
 // ---------- settings (AirPad SettingsScreen, web edition) ----------
 const S = Object.assign(
-  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false},
+  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false, autoKb:true},
   // v2: the natural-scroll sign was inverted in v1, so a stored
   // toggle would preserve the old felt direction. Fresh defaults
   // (natural on) apply once; settings re-save under the new key.
@@ -192,7 +193,8 @@ function connectWs(){
   sock.onmessage = e => {
     try {
       const d = JSON.parse(e.data);
-      if (!d.ok) status.textContent = d.error || "event failed";
+      if (d.type === "typing") handleTyping(d);
+      else if (!d.ok) status.textContent = d.error || "event failed";
     } catch(err) {}
   };
   // onerror is always followed by onclose; retry only there,
@@ -392,9 +394,36 @@ function streamClear() { text.value = SENTINEL; lastStream = ""; }
 // button (and tapping the input itself) is the gesture; tapping
 // again blurs to dismiss. Pad taps deliberately do NOT focus:
 // keyboard would shrink the pad mid-aim.
+let autoOpenedKb = false;
 function toggleKeyboard() {
+  autoOpenedKb = false; // manual control wins over typing mode
   if (document.activeElement === text) text.blur();
   else text.focus();
+}
+// Auto-keyboard: PC says a terminal/editor/launcher is focused
+// (Hyprland heuristic, server-side). Best effort spawn: focus()
+// outside a user gesture usually does NOT open Gboard, and
+// navigator.virtualKeyboard is secure-context only (zeiger is
+// plain HTTP on LAN, so usually absent). If the keyboard does
+// not appear, say so and the ⌨ tap still works -- one click,
+// same as before, never worse.
+function handleTyping(d) {
+  if (!S.autoKb) return;
+  if (d.on) {
+    autoOpenedKb = true;
+    try { text.focus({preventScroll:true}); } catch(e) { text.focus(); }
+    try { navigator.virtualKeyboard?.show(); } catch(e) {}
+    status.textContent = "typing mode" + (d.class ? " (" + d.class + ")" : "");
+    setTimeout(() => {
+      const kbOpen = window.visualViewport &&
+        visualViewport.height < window.innerHeight * 0.75;
+      if (autoOpenedKb && !kbOpen)
+        status.textContent = "typing mode — tap ⌨ if keyboard didn't open";
+    }, 700);
+  } else if (autoOpenedKb) {
+    autoOpenedKb = false;
+    if (document.activeElement === text) text.blur();
+  }
 }
 $("kbToggle").onclick = toggleKeyboard;
 $("kbToggle2").onclick = toggleKeyboard;
@@ -508,6 +537,7 @@ async function applyWake(){
 }
 toggleBtn("setWake", "wake", applyWake);
 toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.light));
+toggleBtn("setAutoKb", "autoKb");
 
 // ---------- touchpad gestures ----------
 // Cursor: acceleration + sub-pixel, NO inertia. Scroll: inertia yes.
