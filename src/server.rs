@@ -37,8 +37,7 @@ pub fn serve(
     let backend = make_backend();
     let backend_name = backend.name();
     let listener = TcpListener::bind((host, port))?;
-    println!("[zeiger] listening on {host}:{port} backend={backend_name}");
-    let _ = io::stdout().flush();
+    eprintln!("[zeiger] listening on {host}:{port} backend={backend_name}");
     on_bound();
     let server = Arc::new(Server {
         token,

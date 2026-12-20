@@ -335,7 +335,7 @@ fn cmd_start(args: StartArgs) -> i32 {
         println!("zeiger already running (pid {pid}). `zeiger stop` first.");
         return 1;
     }
-    // Internal: the Windows daemon child receives its token via env so it
+    // Internal: the daemon child (spawned by daemonize) receives its token via env so it
     // never shows in a process listing. It also skips QR/firewall (the
     // parent already handled both).
     let daemon_child = env::var_os("ZEIGER_DAEMON_CHILD").is_some();
@@ -373,62 +373,95 @@ fn cmd_start(args: StartArgs) -> i32 {
 
 #[cfg(unix)]
 fn daemonize(args: &StartArgs, token: String) -> i32 {
+    // Spawn ourselves instead of fork(): on macOS the parent has
+    // already touched CoreGraphics (Accessibility check), and a
+    // forked child calling CGEventSourceCreate aborts silently
+    // (fork-after-framework-init is unsafe there; the beta2 Mac
+    // daemon died right after the permission warning, no log).
+    // A fresh exec has no such state. Same shape as Windows.
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
     let _ = fs::create_dir_all(paths::state_dir());
-    // SAFETY: single-threaded at this point (no threads spawned yet);
-    // the child only calls async-signal-safe-ish setup before serving.
-    let pid = unsafe { libc::fork() };
-    if pid < 0 {
-        eprintln!("[zeiger] fork failed: {}", std::io::Error::last_os_error());
-        return 1;
-    }
-    if pid > 0 {
-        // Parent: wait for the child to bind and write its pidfile.
-        for _ in 0..50 {
-            if let Some(running) = running_pid() {
-                println!(
-                    "running in background (pid {running}). \
-                     `zeiger stop` to stop, log: {}",
-                    paths::log_file().display()
-                );
-                return 0;
-            }
-            let mut status = 0;
-            // SAFETY: pid is our child; WNOHANG poll.
-            let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            if waited == pid {
-                eprintln!(
-                    "[zeiger] background server exited during startup; \
-                     see log: {}",
-                    paths::log_file().display()
-                );
-                return 1;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(paths::log_file());
+    let (stdout, stderr) = match log {
+        Ok(file) => match file.try_clone() {
+            Ok(clone) => (Stdio::from(file), Stdio::from(clone)),
+            Err(_) => (Stdio::null(), Stdio::null()),
+        },
+        Err(_) => (Stdio::null(), Stdio::null()),
+    };
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(exc) => {
+            eprintln!("[zeiger] could not find own executable: {exc}");
+            return 1;
         }
-        eprintln!(
-            "[zeiger] background server did not come up; see log: {}",
-            paths::log_file().display()
-        );
-        return 1;
-    }
-    // Child: new session, output to the log file, then serve.
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "start",
+        "--foreground",
+        "--no-qr",
+        "--no-firewall-prompt",
+        "--host",
+        &args.host,
+        "--port",
+        &args.port.to_string(),
+    ])
+    .env("ZEIGER_DAEMON_CHILD", "1")
+    .env("ZEIGER_DAEMON_TOKEN", &token)
+    .stdin(Stdio::null())
+    .stdout(stdout)
+    .stderr(stderr);
+    // SAFETY: setsid in the child before exec; no allocation.
     unsafe {
-        libc::setsid();
-        if let Ok(devnull) = fs::File::open("/dev/null") {
-            use std::os::unix::io::AsRawFd;
-            libc::dup2(devnull.as_raw_fd(), libc::STDIN_FILENO);
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    match cmd.spawn() {
+        Ok(mut child) => {
+            for _ in 0..50 {
+                if let Some(running) = running_pid() {
+                    println!(
+                        "running in background (pid {running}). \
+                         `zeiger stop` to stop, log: {}",
+                        paths::log_file().display()
+                    );
+                    return 0;
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        eprintln!(
+                            "[zeiger] background server exited during startup ({status}); \
+                             see log: {}",
+                            paths::log_file().display()
+                        );
+                        eprintln!(
+                            "[zeiger] diagnose live: zeiger start --foreground"
+                        );
+                        return 1;
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            eprintln!(
+                "[zeiger] background server did not come up; see log: {}",
+                paths::log_file().display()
+            );
+            1
         }
-        if let Ok(log) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(paths::log_file())
-        {
-            use std::os::unix::io::AsRawFd;
-            libc::dup2(log.as_raw_fd(), libc::STDOUT_FILENO);
-            libc::dup2(log.as_raw_fd(), libc::STDERR_FILENO);
+        Err(exc) => {
+            eprintln!("[zeiger] could not start background server: {exc}");
+            1
         }
     }
-    serve_and_cleanup(args, token, true)
 }
 
 #[cfg(windows)]
