@@ -18,7 +18,7 @@ right-click, type text, and push/pull the clipboard between phone and PC.
 
 ```
 $ zeiger
-zeiger 0.2.0 — scan with your phone (same Wi-Fi):
+zeiger 0.3.0 — scan with your phone (same Wi-Fi):
 
   █▀▀▀▀▀█ ▄▀ ▄█▀▄ █▀▀▀▀▀█
   █ ███ █ ▀▄█▀▄▀  █ ███ █
@@ -61,11 +61,21 @@ Tray GUIs suck.
 ## Features
 
 - **Trackpad** — drag to move (sub-pixel accumulation, acceleration curve,
-  inertia on flicks), tap to click with a haptic tick, two-finger scroll,
-  two-finger tap for right-click, plus left/mid/right buttons.
-- **Keyboard** — type on the phone, send text + Enter to the PC.
+  *no* cursor inertia — the pointer stops when your finger does), tap to
+  click, double-tap, tap-hold-drag for text selection / window dragging,
+  two-finger scroll on both axes (scrolling *does* keep inertia),
+  two-finger tap for right-click, three-finger tap for middle-click,
+  three-finger swipes for workspaces, plus holdable left/mid/right buttons.
+- **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
+  one-tap shortcuts (Ctrl+C/V/X/Z/A/S/F/W, Alt+Tab, Alt+F4, Super+D,
+  Ctrl+Alt+T), F1–F12, and text streaming: type on the phone keyboard
+  (emoji included) and watch it land on the PC, live or on send.
+- **Media** — play/pause, next/prev, stop, volume up/down/mute.
 - **Clipboard both ways** — copy on the phone, paste on the PC;
   copy on the PC, paste on the phone.
+- **Settings on the phone** — sensitivity, natural scrolling, scroll
+  inertia, three-finger swipes, haptics, keep-screen-on, light theme.
+  Saved in the browser, no account.
 - **QR pairing** — random per-run token encoded in the QR; every route
   requires it. The QR is rendered by the binary itself, true
   black-on-white in any terminal theme.
@@ -164,14 +174,22 @@ the Python version, so swapping binaries keeps your answer.
 
 | Gesture | Action |
 | --- | --- |
-| Drag one finger | Move cursor (flick for inertia) |
+| Drag one finger | Move cursor (acceleration, no inertia) |
 | Tap | Left click |
-| Two-finger drag | Scroll |
+| Double-tap | Double click |
+| Tap, then hold + drag | Drag: text selection, window move |
+| Two-finger drag | Scroll, both axes (inertia on flick) |
 | Two-finger tap | Right click |
-| `left` / `mid` / `right` buttons | Click that button |
-| Type + `send ⏎` | Type text on PC, press Enter |
+| Three-finger tap | Middle click |
+| Three-finger swipe ← / → | Next / previous workspace (`Super+Tab` / `Super+Shift+Tab`) |
+| Three-finger swipe ↑ / ↓ | Launcher (`Super+Space`) / scratchpad (`Super+S`) |
+| `left` / `mid` / `right` buttons | Tap to click, hold to keep held |
+| `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
+| KEYS tab | Shortcuts, F1–F12, navigation, text streaming |
+| MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard to the phone |
+| SET tab | Sensitivity, scrolling, haptics, theme, wake lock |
 
 ## How it works
 
@@ -203,8 +221,9 @@ the Python version, so swapping binaries keeps your answer.
   `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
   plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
   first. That is a browser rule, not a zeiger bug; HTTPS would fix it.
-- **Phone UI**: one self-contained page, OLED black, touch trackpad +
-  buttons + text send + clipboard bridge. Events are batched client-side.
+- **Phone UI**: one self-contained page (dark OLED or light), tabbed
+  pad / keys / media / clipboard / settings. Events are batched
+  client-side; held buttons/modifiers are released if the page hides.
 
 ## Security model
 
@@ -291,31 +310,42 @@ full Flutter app on both sides, with discovery, pairing screens, a
 desktop GUI, TLS and persistent device identity. It works out of the box
 on Windows and is the right choice if you want an app.
 
-zeiger is the same idea stripped to its skeleton: one binary, one
+zeiger copies AirPad's *controls* — gestures, sticky modifiers,
+shortcuts, F-keys, media keys, text streaming, settings — into a web
+page, and strips everything else to a skeleton: one binary, one
 command, one QR scan, nothing installed on the phone, no tray icon.
-What it gives up (for now): TLS, persistent pairing, Windows/macOS
-injection, native phone app. What it gains: starting it takes one word,
-and the whole server is a few thousand lines you can read in one sitting.
+What it gives up (for now): TLS, auto-discovery, trusted-device
+identity, Windows/macOS injection, native phone app. What it gains:
+starting it takes one word, and the whole server is a few thousand
+lines you can read in one sitting.
 
 ## Status / honesty box
 
 Prototype built in one night (Python), used for real the same night,
-rewritten in Rust the next morning. What works: background daemon + QR
-pairing, token auth, trackpad move/tap/scroll with acceleration and
-inertia, click buttons, typing (US layout), clipboard both ways on
-Linux/Wayland, firewall first-run prompt.
+rewritten in Rust the next morning, then given AirPad's full control
+surface. What works: background daemon + QR pairing, token auth,
+trackpad move/tap/double-tap/tap-hold-drag, two-finger scroll with
+inertia (cursor deliberately has none), three-finger tap/swipes,
+sticky modifiers, shortcuts, F-keys, media keys, text streaming
+(US layout; emoji/non-ASCII via Linux `Ctrl+Shift+U` entry, which some
+apps ignore), clipboard both ways on Linux/Wayland, phone settings,
+firewall first-run prompt.
 
 Stubbed or missing: Windows/macOS input injection, Windows clipboard,
-TLS, persistent device identity, autostart on boot, native phone app,
-gestures beyond the basics, non-US keyboard layouts, media keys.
+TLS, auto-discovery, autostart on boot, native phone app, non-US
+keyboard layouts.
 
 ## Roadmap
 
-1. Autostart (`systemd --user` unit / Windows startup) + packaging
+1. TLS with a self-signed cert pinned by the QR code.
+2. Windows (`SendInput`) and macOS (`CoreGraphics`) injection backends.
+3. Autostart (`systemd --user` unit / Windows startup) + packaging
    (`cargo install zeiger`, AUR, winget).
-2. Persistent pairing (remember the phone, skip the QR after first scan).
-3. TLS with a self-signed cert pinned by the QR code.
-4. Windows (`SendInput`) and macOS (`CoreGraphics`) injection backends.
+4. QR stays the way in — scanning is the elegance, and the alternative
+   (typing the laptop's IP by hand) is worse. Convenience additions
+   only: mDNS (`zeiger.local`) so the URL is memorable, and an optional
+   persistent token for people who bookmark the page. No
+   skip-the-QR pairing flow.
 5. Desktop-to-desktop mode: one keyboard/mouse/clipboard for laptop + PC.
 6. Native phone app, if the web page ever becomes the bottleneck.
 

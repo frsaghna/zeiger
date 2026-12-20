@@ -336,24 +336,57 @@ fn handle_event(server: &Server, event: &Value) -> Result<(), String> {
     let kind = event.get("type").and_then(Value::as_str);
     match kind {
         Some("move") => {
-            let (dx, dy) = (event_int(event, "dx")?, event_int(event, "dy")?);
+            let (dx, dy) = (event_int(event, "dx")?.clamp(-1000, 1000),
+                            event_int(event, "dy")?.clamp(-1000, 1000));
             server.backend.lock().unwrap().move_rel(dx, dy);
         }
         Some("click") => {
             let button = event_str(event, "button", "left");
-            server.backend.lock().unwrap().click(&button);
+            let count = event_int(event, "count")?.clamp(1, 5) as u32;
+            server.backend.lock().unwrap().click(&button, count.max(1));
+        }
+        Some("button") => {
+            // Button down/up: tap-hold-drag, held-button dragging.
+            let button = event_str(event, "button", "left");
+            let down = event_str(event, "state", "down") != "up";
+            server.backend.lock().unwrap().button(&button, down);
         }
         Some("scroll") => {
-            let (dx, dy) = (event_int(event, "dx")?, event_int(event, "dy")?);
+            let (dx, dy) = (event_int(event, "dx")?.clamp(-1000, 1000),
+                            event_int(event, "dy")?.clamp(-1000, 1000));
             server.backend.lock().unwrap().scroll(dx, dy);
         }
         Some("key") => {
-            let key = event_str(event, "key", "");
-            server.backend.lock().unwrap().key(&key);
+            // "key" (zeiger) or "code" (AirPad) name; state press/down/up.
+            let key = {
+                let k = event_str(event, "key", "");
+                if k.is_empty() { event_str(event, "code", "") } else { k }
+            };
+            let mut backend = server.backend.lock().unwrap();
+            match event_str(event, "state", "press").as_str() {
+                "down" => backend.key_state(&key, true),
+                "up" => backend.key_state(&key, false),
+                _ => backend.key(&key),
+            }
         }
-        Some("type") => {
-            let text: String = event_str(event, "text", "").chars().take(2000).collect();
+        Some("type") | Some("text") => {
+            // "text" (zeiger) or "value" (AirPad).
+            let raw = {
+                let t = event_str(event, "text", "");
+                if t.is_empty() { event_str(event, "value", "") } else { t }
+            };
+            let text: String = raw.chars().take(2000).collect();
             server.backend.lock().unwrap().type_text(&text);
+        }
+        Some("media") => {
+            let action = event_str(event, "action", "");
+            if crate::backend::media_key(&action).is_none() {
+                return Err(format!("unknown media action: '{action}'"));
+            }
+            server.backend.lock().unwrap().media(&action);
+        }
+        Some("release_all") => {
+            server.backend.lock().unwrap().release_all();
         }
         Some("clipboard_set") => {
             let text: String = event_str(event, "text", "")

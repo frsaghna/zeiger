@@ -1,49 +1,134 @@
-//! The phone UI: one self-contained OLED-black page, no app install.
-//! Same layout and ids as the Python version; the trackpad feel got
-//! three upgrades — sub-pixel accumulation (slow drags no longer lose
-//! movement to rounding), a mild acceleration curve (fast flicks travel
-//! further), inertia after a flick, and a haptic tick on tap.
+//! The phone UI: one self-contained page, no app install.
+//! AirPad parity in a web page: touchpad / shortcuts / media /
+//! clipboard / settings tabs, sticky modifiers, double-tap,
+//! tap-hold-drag, 2-finger scroll (both axes), 3-finger tap/swipes,
+//! F-keys, media keys, text streaming, sensitivity / natural scroll /
+//! haptics / theme / wake-lock settings (localStorage).
+//! Cursor movement has NO inertia (Kaf's call); scrolling keeps it.
 
-pub const PAGE: &str = r#"<!doctype html>
+pub const PAGE: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>zeiger</title>
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;background:#000;color:#eee;font-family:ui-monospace,Menlo,monospace;
+  :root{--bg:#000;--fg:#eee;--dim:#999;--card:#111;--line:#333;--active:#eee;--onactive:#000}
+  body.light{--bg:#f4f4f4;--fg:#111;--dim:#555;--card:#fff;--line:#bbb;--active:#111;--onactive:#fff}
+  body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-monospace,Menlo,monospace;
        height:100dvh;display:flex;flex-direction:column;overflow:hidden}
-  header{padding:10px 14px;display:flex;justify-content:space-between;font-size:13px;color:#999}
-  header b{color:#fff;letter-spacing:.2em}
-  #pad{flex:1;margin:0 10px;border:1px solid #333;border-radius:14px;touch-action:none;
-       display:flex;align-items:center;justify-content:center;color:#444;font-size:13px;user-select:none}
-  .row{display:flex;gap:8px;padding:10px}
-  button{flex:1;background:#111;color:#eee;border:1px solid #333;border-radius:10px;
-         padding:14px 6px;font:inherit;font-size:13px}
-  button:active{background:#222}
-  input,textarea{flex:3;background:#111;color:#eee;border:1px solid #333;border-radius:10px;
-                 padding:12px;font:inherit;font-size:14px;min-width:0}
-  #status{padding:0 14px 10px;font-size:12px;color:#777;min-height:16px}
+  header{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--dim)}
+  header b{color:var(--fg);letter-spacing:.2em}
+  nav{display:flex;gap:6px;padding:0 10px 8px}
+  nav button{flex:1;padding:9px 2px;font-size:11px;letter-spacing:.08em}
+  button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;
+         padding:14px 6px;font:inherit;font-size:13px;touch-action:none;user-select:none;-webkit-user-select:none}
+  button:active{background:var(--line)}
+  button.on{background:var(--active);color:var(--onactive)}
+  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto}
+  .tab.show{display:flex}
+  #pad{flex:1;margin:0 10px;border:1px solid var(--line);border-radius:14px;touch-action:none;
+       display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;
+       user-select:none;-webkit-user-select:none;text-align:center;padding:16px;line-height:1.9}
+  .row{display:flex;gap:8px;padding:10px 10px 0}
+  .row button{flex:1}
+  .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 10px 0}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 10px 0}
+  .grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px 10px 0}
+  h3{margin:16px 10px 0;font-size:11px;letter-spacing:.15em;color:var(--dim);font-weight:normal}
+  input,textarea{flex:3;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;
+                 padding:12px;font:inherit;font-size:14px;min-width:0;width:100%}
+  #status{padding:10px 14px;font-size:12px;color:var(--dim);min-height:16px}
+  .set{display:flex;justify-content:space-between;align-items:center;padding:14px 10px 0;font-size:13px}
+  .set button{flex:0 0 76px;padding:9px 6px}
+  input[type=range]{flex:0 0 45%;padding:0}
 </style></head><body>
 <header><b>ZEIGER</b><span id="conn">connecting…</span></header>
-<div id="pad">drag to move · tap to click · two fingers scroll / right-click</div>
-<div class="row">
-  <button id="left">left</button><button id="mid">mid</button><button id="right">right</button>
-</div>
-<div class="row">
-  <input id="text" placeholder="type, then send" autocomplete="off">
-  <button id="send" style="flex:1">send ⏎</button>
-</div>
-<div class="row">
-  <textarea id="clip" rows="2" placeholder="paste here to send clipboard to PC"></textarea>
-</div>
-<div class="row">
-  <button id="clipToPc">clipboard → PC</button>
-  <button id="clipFromPc">PC → clipboard</button>
-</div>
+<nav>
+  <button data-tab="padTab" class="on">PAD</button>
+  <button data-tab="keysTab">KEYS</button>
+  <button data-tab="mediaTab">MEDIA</button>
+  <button data-tab="clipTab">CLIP</button>
+  <button data-tab="setTab">SET</button>
+</nav>
+
+<section id="padTab" class="tab show">
+  <div id="pad">drag move · tap click · double-tap<br>tap-hold-drag select · two fingers scroll<br>two-finger tap right · three-finger tap mid<br>three-finger swipe workspaces</div>
+  <div class="row">
+    <button id="btnLeft">left</button><button id="btnMid">mid</button><button id="btnRight">right</button>
+  </div>
+  <div class="row" id="mods">
+    <button data-mod="ctrl">ctrl</button><button data-mod="alt">alt</button>
+    <button data-mod="shift">shift</button><button data-mod="super">super</button>
+  </div>
+  <div class="grid" id="navKeys"></div>
+</section>
+
+<section id="keysTab" class="tab">
+  <h3>TEXT STREAMING</h3>
+  <div class="row"><input id="text" placeholder="type here, stream or send" autocomplete="off"></div>
+  <div class="row">
+    <button id="streamToggle">stream: off</button>
+    <button id="sendText">send</button>
+    <button id="sendEnter">send ⏎</button>
+  </div>
+  <h3>SHORTCUTS</h3>
+  <div class="grid" id="shortcuts"></div>
+  <h3>FUNCTION KEYS</h3>
+  <div class="grid6" id="fkeys"></div>
+  <h3>NAVIGATION</h3>
+  <div class="grid" id="navKeys2"></div>
+</section>
+
+<section id="mediaTab" class="tab">
+  <h3>MEDIA &amp; AUDIO</h3>
+  <div class="grid3">
+    <button data-media="prev_track">|&lt;&lt; prev</button>
+    <button data-media="play_pause">&gt; / || play</button>
+    <button data-media="next_track">next &gt;&gt;|</button>
+    <button data-media="volume_down">vol −</button>
+    <button data-media="volume_mute">mute</button>
+    <button data-media="volume_up">vol +</button>
+    <button data-media="stop">stop</button>
+  </div>
+</section>
+
+<section id="clipTab" class="tab">
+  <h3>CLIPBOARD</h3>
+  <div class="row"><textarea id="clip" rows="4" placeholder="paste here to send clipboard to PC"></textarea></div>
+  <div class="row">
+    <button id="clipToPc">clipboard → PC</button>
+    <button id="clipFromPc">PC → clipboard</button>
+  </div>
+</section>
+
+<section id="setTab" class="tab">
+  <h3>TOUCHPAD &amp; GESTURES</h3>
+  <div class="set"><span>sensitivity <span id="sensVal"></span></span>
+    <input type="range" id="sens" min="0.5" max="2.5" step="0.1"></div>
+  <div class="set"><span>natural scrolling</span><button id="setNatural"></button></div>
+  <div class="set"><span>scroll inertia</span><button id="setScrollInertia"></button></div>
+  <div class="set"><span>three-finger swipes</span><button id="setThree"></button></div>
+  <div class="set"><span>haptic feedback</span><button id="setHaptics"></button></div>
+  <div class="set"><span>keep screen on</span><button id="setWake"></button></div>
+  <div class="set"><span>light theme</span><button id="setTheme"></button></div>
+  <h3>ABOUT</h3>
+  <div class="set"><span id="about">zeiger</span></div>
+</section>
+
 <div id="status"></div>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
 const status = document.getElementById("status");
+const $ = id => document.getElementById(id);
+
+// ---------- settings (AirPad SettingsScreen, web edition) ----------
+const S = Object.assign(
+  {sens:1.0, natural:true, scrollInertia:true, three:true, haptics:true, wake:false, light:false},
+  JSON.parse(localStorage.getItem("zeiger-settings") || "{}"));
+function saveS(){ localStorage.setItem("zeiger-settings", JSON.stringify(S)); }
+const buzz = () => { if (S.haptics && navigator.vibrate) navigator.vibrate(10); };
+
+// ---------- transport: batched events, heartbeat ----------
 let queue = [], sending = false;
 function post(ev){ queue.push(ev); pump(); }
 async function pump(){
@@ -57,102 +142,298 @@ async function pump(){
   } catch(e) { status.textContent = "connection lost"; }
   sending = false; pump();
 }
-fetch("/api/ping?t=" + encodeURIComponent(token)).then(r => r.json())
-  .then(d => document.getElementById("conn").textContent =
-        d.ok ? ("connected · " + d.backend) : "bad token")
-  .catch(() => document.getElementById("conn").textContent = "offline");
-const buzz = () => { if (navigator.vibrate) navigator.vibrate(10); };
-
-const pad = document.getElementById("pad");
-let touches = new Map(), startT = 0, moved = 0, lastScroll = null, scrollAcc = 0;
-let accX = 0, accY = 0, velX = 0, velY = 0, lastMoveT = 0, inertiaId = null;
-function stopInertia(){ if (inertiaId !== null) cancelAnimationFrame(inertiaId); inertiaId = null; }
-function startInertia(){
-  stopInertia();
-  const step = () => {
-    velX *= 0.94; velY *= 0.94;
-    accX += velX; accY += velY;
-    const ix = Math.trunc(accX), iy = Math.trunc(accY);
-    accX -= ix; accY -= iy;
-    if (ix || iy) post({type:"move", dx:ix, dy:iy});
-    inertiaId = Math.hypot(velX, velY) > 0.4 ? requestAnimationFrame(step) : null;
-  };
-  inertiaId = requestAnimationFrame(step);
+async function ping(){
+  try {
+    const r = await fetch("/api/ping?t=" + encodeURIComponent(token));
+    const d = await r.json();
+    $("conn").textContent = d.ok ? ("● live · " + d.backend) : "bad token";
+    if (d.ok) $("about").textContent = "zeiger " + d.version + " · " + d.backend;
+  } catch(e) { $("conn").textContent = "○ offline — retrying"; }
 }
-pad.addEventListener("touchstart", e => {
-  e.preventDefault();
-  stopInertia();
-  for (const t of e.changedTouches) touches.set(t.identifier, {x:t.clientX, y:t.clientY});
-  if (touches.size === 1) { startT = Date.now(); moved = 0; accX = accY = velX = velY = 0; lastMoveT = performance.now(); }
-  if (touches.size === 2) { lastScroll = [...touches.values()].map(t => t.y); scrollAcc = 0; }
-}, {passive:false});
-pad.addEventListener("touchmove", e => {
-  e.preventDefault();
-  if (touches.size === 1) {
-    const t = e.changedTouches[0], prev = touches.get(t.identifier);
-    if (!prev) return;
-    const rawX = t.clientX - prev.x, rawY = t.clientY - prev.y;
-    // Acceleration: 1.6x for precise drags, up to 3.2x on fast flicks.
-    const gain = 1.6 * (1 + Math.min(Math.hypot(rawX, rawY) / 48, 1));
-    accX += rawX * gain; accY += rawY * gain;
-    const dx = Math.trunc(accX), dy = Math.trunc(accY);
-    accX -= dx; accY -= dy;
-    moved += Math.abs(dx) + Math.abs(dy);
-    if (dx || dy) post({type:"move", dx, dy});
-    const now = performance.now(), dt = Math.max(now - lastMoveT, 1);
-    velX = 0.7 * velX + 0.3 * (dx / dt * 16.7);
-    velY = 0.7 * velY + 0.3 * (dy / dt * 16.7);
-    lastMoveT = now;
-    touches.set(t.identifier, {x:t.clientX, y:t.clientY});
-  } else if (touches.size === 2) {
-    for (const t of e.changedTouches) touches.set(t.identifier, {x:t.clientX, y:t.clientY});
-    const ys = [...touches.values()].map(t => t.y);
-    scrollAcc += (ys[0] - lastScroll[0]) / 18;
-    lastScroll = ys;
-    const dy = Math.trunc(scrollAcc);
-    if (dy) { scrollAcc -= dy; post({type:"scroll", dx:0, dy:-dy}); moved += 10; }
-  }
-}, {passive:false});
-pad.addEventListener("touchend", e => {
-  e.preventDefault();
-  const wasTwo = touches.size === 2;
-  for (const t of e.changedTouches) touches.delete(t.identifier);
-  if (Date.now() - startT < 250 && moved < 8) {
-    post({type:"click", button: wasTwo ? "right" : "left"}); buzz();
-  } else if (!wasTwo && touches.size === 0 && Math.hypot(velX, velY) > 2) {
-    startInertia();
-  }
-}, {passive:false});
+ping(); setInterval(ping, 5000);
 
-for (const [id, btn] of [["left","left"],["mid","middle"],["right","right"]])
-  document.getElementById(id).onclick = () => { post({type:"click", button:btn}); buzz(); };
-
-const text = document.getElementById("text");
-document.getElementById("send").onclick = () => {
-  if (text.value) post({type:"type", text:text.value});
-  post({type:"key", key:"enter"}); text.value = "";
-};
-text.addEventListener("keydown", e => {
-  if (e.key === "Enter") document.getElementById("send").click();
+// ---------- tabs ----------
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("show", t.id === b.dataset.tab));
+  buzz();
 });
 
-const clip = document.getElementById("clip");
-document.getElementById("clipToPc").onclick = async () => {
+// ---------- sticky modifiers (physically held via key down/up) ----------
+const latched = new Set();
+function releaseMods(){
+  for (const m of latched) post({type:"key", key:m, state:"up"});
+  latched.clear();
+  document.querySelectorAll("#mods button").forEach(b => b.classList.remove("on"));
+}
+document.querySelectorAll("#mods button").forEach(b => b.onclick = () => {
+  const m = b.dataset.mod, on = !latched.has(m);
+  on ? latched.add(m) : latched.delete(m);
+  b.classList.toggle("on", on);
+  post({type:"key", key:m, state:on ? "down" : "up"});
+  buzz();
+});
+
+// ---------- mouse buttons: tap = click, hold = held ----------
+for (const [id, btn] of [["btnLeft","left"],["btnMid","middle"],["btnRight","right"]]) {
+  const el = $(id); let held = false;
+  el.addEventListener("pointerdown", e => { e.preventDefault(); held = true;
+    post({type:"button", button:btn, state:"down"}); buzz(); });
+  const up = () => { if (held) { held = false; post({type:"button", button:btn, state:"up"}); } };
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  el.addEventListener("pointerleave", up);
+}
+
+// ---------- key grids ----------
+function keyGrid(el, items){
+  for (const [label, key] of items) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.onclick = () => { post({type:"key", key}); buzz(); };
+    el.appendChild(b);
+  }
+}
+const NAV = [["esc","esc"],["tab","tab"],["bksp","backspace"],["enter","enter"],
+             ["←","left"],["↑","up"],["↓","down"],["→","right"]];
+keyGrid($("navKeys"), NAV);
+keyGrid($("navKeys2"), NAV.concat([["home","home"],["end","end"],["pgup","pageup"],["pgdn","pagedown"]]));
+keyGrid($("shortcuts"), [
+  ["ctrl+c","ctrl+c"],["ctrl+v","ctrl+v"],["ctrl+x","ctrl+x"],["ctrl+z","ctrl+z"],
+  ["ctrl+a","ctrl+a"],["ctrl+s","ctrl+s"],["ctrl+f","ctrl+f"],["ctrl+w","ctrl+w"],
+  ["alt+tab","alt+tab"],["alt+f4","alt+f4"],["super+d","super+d"],["ctrl+alt+t","ctrl+alt+t"]]);
+keyGrid($("fkeys"), Array.from({length:12}, (_,i) => ["f"+(i+1), "f"+(i+1)]));
+
+// ---------- media ----------
+document.querySelectorAll("[data-media]").forEach(b => b.onclick = () => {
+  post({type:"media", action:b.dataset.media}); buzz();
+});
+
+// ---------- text streaming ----------
+const text = $("text");
+let streaming = false, lastStream = "";
+$("streamToggle").onclick = () => {
+  streaming = !streaming; lastStream = text.value;
+  $("streamToggle").textContent = "stream: " + (streaming ? "on" : "off");
+  $("streamToggle").classList.toggle("on", streaming);
+  if (streaming) text.focus();
+};
+text.addEventListener("input", () => {
+  if (!streaming) return;
+  const v = text.value;
+  let i = 0;
+  while (i < Math.min(v.length, lastStream.length) && v[i] === lastStream[i]) i++;
+  for (let n = lastStream.length - i; n > 0; n--) post({type:"key", key:"backspace"});
+  if (v.length > i) post({type:"type", text:v.slice(i)});
+  lastStream = v;
+});
+$("sendText").onclick = () => {
+  if (text.value) post({type:"type", text:text.value});
+  text.value = ""; lastStream = "";
+};
+$("sendEnter").onclick = () => {
+  if (text.value) post({type:"type", text:text.value});
+  post({type:"key", key:"enter"});
+  text.value = ""; lastStream = "";
+};
+text.addEventListener("keydown", e => { if (e.key === "Enter") $("sendEnter").click(); });
+
+// ---------- clipboard ----------
+const clip = $("clip");
+$("clipToPc").onclick = async () => {
   let value = clip.value;
   if (!value && navigator.clipboard?.readText) {
     try { value = await navigator.clipboard.readText(); } catch(e) {}
   }
   if (!value) { status.textContent = "paste into the box first (browser blocked clipboard read)"; return; }
   post({type:"clipboard_set", text:value});
-  status.textContent = "sent to PC clipboard — paste there";
+  status.textContent = "sent to PC clipboard — paste there"; buzz();
 };
-document.getElementById("clipFromPc").onclick = async () => {
+$("clipFromPc").onclick = async () => {
   const r = await fetch("/api/clipboard?t=" + encodeURIComponent(token));
   const d = await r.json();
   clip.value = d.text ?? "";
   try { await navigator.clipboard.writeText(clip.value);
         status.textContent = "copied to phone clipboard"; }
   catch(e) { status.textContent = "PC clipboard shown above — copy it manually"; }
+  buzz();
 };
+
+// ---------- settings UI ----------
+function toggleBtn(id, key, apply){
+  const el = $(id);
+  const paint = () => { el.textContent = S[key] ? "on" : "off"; el.classList.toggle("on", !!S[key]); };
+  el.onclick = () => { S[key] = !S[key]; saveS(); paint(); if (apply) apply(); buzz(); };
+  paint(); if (apply) apply();
+}
+$("sens").value = S.sens;
+$("sensVal").textContent = Number(S.sens).toFixed(1) + "x";
+$("sens").oninput = e => {
+  S.sens = parseFloat(e.target.value);
+  $("sensVal").textContent = S.sens.toFixed(1) + "x";
+  saveS();
+};
+toggleBtn("setNatural", "natural");
+toggleBtn("setScrollInertia", "scrollInertia");
+toggleBtn("setThree", "three");
+toggleBtn("setHaptics", "haptics");
+let wakeLock = null;
+async function applyWake(){
+  try {
+    if (S.wake && navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
+    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch(e) {}
+}
+toggleBtn("setWake", "wake", applyWake);
+toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.light));
+
+// ---------- touchpad gestures ----------
+// Cursor: acceleration + sub-pixel, NO inertia. Scroll: inertia yes.
+const pad = $("pad");
+let touches = new Map(), maxFingers = 0, startT = 0, moved = 0;
+let accX = 0, accY = 0;
+let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragCandidate = false, dragging = false;
+let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
+let threeStart = null, threeFired = false;
+
+function stopScrollInertia(){
+  if (scrollInertiaId !== null) cancelAnimationFrame(scrollInertiaId);
+  scrollInertiaId = null;
+}
+function startScrollInertia(){
+  if (!S.scrollInertia) return;
+  stopScrollInertia();
+  const step = () => {
+    scrollVelX *= 0.95; scrollVelY *= 0.95;
+    scrollAccX += scrollVelX; scrollAccY += scrollVelY;
+    const dx = Math.trunc(scrollAccX), dy = Math.trunc(scrollAccY);
+    scrollAccX -= dx; scrollAccY -= dy;
+    if (dx || dy) post({type:"scroll", dx, dy});
+    scrollInertiaId = Math.hypot(scrollVelX, scrollVelY) > 0.05
+      ? requestAnimationFrame(step) : null;
+  };
+  scrollInertiaId = requestAnimationFrame(step);
+}
+function endDrag(){
+  if (dragging) { dragging = false; post({type:"button", button:"left", state:"up"}); }
+}
+
+pad.addEventListener("touchstart", e => {
+  e.preventDefault();
+  stopScrollInertia();
+  for (const t of e.changedTouches)
+    touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY});
+  maxFingers = Math.max(maxFingers, touches.size);
+  if (touches.size === 1 && maxFingers === 1) {
+    startT = Date.now(); moved = 0; accX = accY = 0;
+    const t = e.changedTouches[0];
+    // Second touch right after a tap, near it: tap-hold-drag candidate.
+    dragCandidate = Date.now() - lastTapEnd < 300 &&
+                    Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 48;
+  }
+  if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); }
+  if (touches.size === 3) {
+    const pts = [...touches.values()];
+    threeStart = {x:pts.reduce((a,p)=>a+p.x,0)/3, y:pts.reduce((a,p)=>a+p.y,0)/3};
+    threeFired = false;
+  }
+}, {passive:false});
+
+pad.addEventListener("touchmove", e => {
+  e.preventDefault();
+  if (touches.size === 1) {
+    const t = e.changedTouches[0], prev = touches.get(t.identifier);
+    if (!prev) return;
+    const rawX = t.clientX - prev.x, rawY = t.clientY - prev.y;
+    // Acceleration: 1.6x precise, up to 3.2x on fast flicks, x sensitivity.
+    const gain = 1.6 * (1 + Math.min(Math.hypot(rawX, rawY) / 48, 1)) * S.sens;
+    accX += rawX * gain; accY += rawY * gain;
+    const dx = Math.trunc(accX), dy = Math.trunc(accY);
+    accX -= dx; accY -= dy;
+    moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
+    if (dragCandidate && !dragging && moved > 6) {
+      dragging = true;
+      post({type:"button", button:"left", state:"down"});
+      buzz();
+    }
+    if (dx || dy) post({type:"move", dx, dy});
+    touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
+  } else if (touches.size === 2) {
+    // Two-finger scroll, both axes. Natural = content follows fingers.
+    const sign = S.natural ? -1 : 1;
+    let sumX = 0, sumY = 0, n = 0;
+    for (const t of e.changedTouches) {
+      const prev = touches.get(t.identifier);
+      if (!prev) continue;
+      sumX += t.clientX - prev.x; sumY += t.clientY - prev.y; n++;
+      touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
+    }
+    if (!n) return;
+    scrollAccX += sign * (sumX / n) / 14 * S.sens;
+    scrollAccY += sign * (sumY / n) / 14 * S.sens;
+    const dx = Math.trunc(scrollAccX), dy = Math.trunc(scrollAccY);
+    scrollAccX -= dx; scrollAccY -= dy;
+    if (dx || dy) {
+      post({type:"scroll", dx, dy});
+      const now = performance.now(), dt = Math.max(now - lastScrollT, 1);
+      scrollVelX = 0.7 * scrollVelX + 0.3 * (dx / dt * 16.7);
+      scrollVelY = 0.7 * scrollVelY + 0.3 * (dy / dt * 16.7);
+      lastScrollT = now;
+    }
+    moved += 10;
+  } else if (touches.size === 3 && S.three && threeStart && !threeFired) {
+    for (const t of e.changedTouches) {
+      const prev = touches.get(t.identifier);
+      if (prev) touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
+    }
+    const pts = [...touches.values()];
+    const ax = pts.reduce((a,p)=>a+p.x,0)/3 - threeStart.x;
+    const ay = pts.reduce((a,p)=>a+p.y,0)/3 - threeStart.y;
+    if (Math.max(Math.abs(ax), Math.abs(ay)) >= 45) {
+      threeFired = true; moved += 50;
+      // AirPad's Hyprland mappings.
+      const key = Math.abs(ax) > Math.abs(ay)
+        ? (ax < 0 ? "super+tab" : "super+shift+tab")
+        : (ay < 0 ? "super+space" : "super+s");
+      post({type:"key", key}); buzz();
+    }
+  }
+}, {passive:false});
+
+pad.addEventListener("touchend", e => {
+  e.preventDefault();
+  for (const t of e.changedTouches) touches.delete(t.identifier);
+  if (touches.size > 0) return;
+  const quick = Date.now() - startT < 250;
+  if (dragging) {
+    endDrag();
+    lastTapEnd = 0;
+  } else if (quick && moved < 8 && !threeFired) {
+    const btn = maxFingers === 3 ? "middle" : maxFingers === 2 ? "right" : "left";
+    post({type:"click", button:btn, count:1}); buzz();
+    if (btn === "left") {
+      const t = e.changedTouches[0];
+      lastTapEnd = Date.now(); lastTapX = t.clientX; lastTapY = t.clientY;
+    } else lastTapEnd = 0;
+  } else if (maxFingers === 2 && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
+    startScrollInertia();
+  }
+  maxFingers = 0; dragCandidate = false; threeStart = null;
+}, {passive:false});
+
+pad.addEventListener("touchcancel", () => {
+  touches.clear(); maxFingers = 0; endDrag();
+});
+
+// Never leave a button/modifier held when the page goes away.
+function releaseAll(){
+  endDrag(); releaseMods();
+  post({type:"release_all"});
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) releaseAll();
+  else applyWake();
+});
+window.addEventListener("pagehide", releaseAll);
 </script></body></html>
-"#;
+"##;

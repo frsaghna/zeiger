@@ -7,10 +7,20 @@
 pub trait InputBackend: Send {
     fn name(&self) -> &'static str;
     fn move_rel(&mut self, dx: i32, dy: i32);
-    fn click(&mut self, button: &str);
+    fn click(&mut self, button: &str, count: u32);
+    /// Button down/up, for tap-hold-drag and held-button dragging.
+    fn button(&mut self, button: &str, down: bool);
     fn scroll(&mut self, dx: i32, dy: i32);
+    /// Press and release a key or combo ("ctrl+c", "super+shift+tab").
     fn key(&mut self, name: &str);
+    /// Key down/up, for sticky modifier latches.
+    fn key_state(&mut self, name: &str, down: bool);
     fn type_text(&mut self, text: &str);
+    /// Media keys: play_pause, next_track, prev_track, stop,
+    /// volume_up, volume_down, volume_mute.
+    fn media(&mut self, action: &str);
+    /// Release every button and modifier (page hidden / disconnect).
+    fn release_all(&mut self);
 }
 
 /// Fallback: records events instead of injecting them.
@@ -23,8 +33,11 @@ impl InputBackend for LogBackend {
     fn move_rel(&mut self, dx: i32, dy: i32) {
         println!("[zeiger] move {dx} {dy}");
     }
-    fn click(&mut self, button: &str) {
-        println!("[zeiger] click {button}");
+    fn click(&mut self, button: &str, count: u32) {
+        println!("[zeiger] click {button} x{count}");
+    }
+    fn button(&mut self, button: &str, down: bool) {
+        println!("[zeiger] button {button} {}", if down { "down" } else { "up" });
     }
     fn scroll(&mut self, dx: i32, dy: i32) {
         println!("[zeiger] scroll {dx} {dy}");
@@ -32,8 +45,17 @@ impl InputBackend for LogBackend {
     fn key(&mut self, name: &str) {
         println!("[zeiger] key {name}");
     }
+    fn key_state(&mut self, name: &str, down: bool) {
+        println!("[zeiger] key {name} {}", if down { "down" } else { "up" });
+    }
     fn type_text(&mut self, text: &str) {
         println!("[zeiger] type {text:?}");
+    }
+    fn media(&mut self, action: &str) {
+        println!("[zeiger] media {action}");
+    }
+    fn release_all(&mut self) {
+        println!("[zeiger] release_all");
     }
 }
 
@@ -67,11 +89,17 @@ pub fn key_code(name: &str) -> Option<u16> {
         "shift" => 42, "\\" => 43,
         "z" => 44, "x" => 45, "c" => 46, "v" => 47, "b" => 48, "n" => 49,
         "m" => 50, "," => 51, "." => 52, "/" => 53,
-        "alt" => 56, "space" => 57,
+        "alt" => 56, "space" => 57, "capslock" => 58,
+        "f1" => 59, "f2" => 60, "f3" => 61, "f4" => 62, "f5" => 63,
+        "f6" => 64, "f7" => 65, "f8" => 66, "f9" => 67, "f10" => 68,
+        "f11" => 87, "f12" => 88,
         "up" => 103, "left" => 105, "right" => 106, "down" => 108,
         "home" => 102, "end" => 107, "pageup" => 104, "pagedown" => 109,
         "insert" => 110, "delete" => 111,
-        "super" => 125,
+        "super" | "meta" => 125,
+        "mute" => 113, "volumedown" => 114, "volumeup" => 115,
+        "playpause" => 164, "nextsong" => 163, "prevsong" => 165,
+        "stopcd" => 166,
         _ => return None,
     })
 }
@@ -89,9 +117,42 @@ pub fn shifted_base(ch: char) -> Option<&'static str> {
     })
 }
 
+/// AirPad/browser-style key names -> zeiger names.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn normalize_key(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        "control" | "controlleft" | "controlright" => "ctrl".into(),
+        "altleft" | "altright" => "alt".into(),
+        "shiftleft" | "shiftright" => "shift".into(),
+        "metaleft" | "metaright" | "win" | "cmd" | "command" => "super".into(),
+        "escape" => "esc".into(),
+        "arrowup" => "up".into(),
+        "arrowdown" => "down".into(),
+        "arrowleft" => "left".into(),
+        "arrowright" => "right".into(),
+        " " | "spacebar" => "space".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Media action -> key name in key_code().
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn media_key(action: &str) -> Option<&'static str> {
+    Some(match action {
+        "play_pause" | "playpause" => "playpause",
+        "next_track" | "next" => "nextsong",
+        "prev_track" | "prev" | "previous_track" => "prevsong",
+        "stop" => "stopcd",
+        "volume_up" => "volumeup",
+        "volume_down" => "volumedown",
+        "volume_mute" | "mute" => "mute",
+        _ => return None,
+    })
+}
+
 #[cfg(target_os = "linux")]
 mod uinput {
-    use super::{key_code, shifted_base, InputBackend};
+    use super::{key_code, media_key, normalize_key, shifted_base, InputBackend};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
     use std::os::unix::fs::OpenOptionsExt;
@@ -213,6 +274,14 @@ mod uinput {
         }
     }
 
+    fn button_code(button: &str) -> u16 {
+        match button {
+            "right" => BTN_RIGHT,
+            "middle" => BTN_MIDDLE,
+            _ => BTN_LEFT,
+        }
+    }
+
     impl InputBackend for UInputBackend {
         fn name(&self) -> &'static str {
             "uinput"
@@ -228,13 +297,19 @@ mod uinput {
             self.sync();
         }
 
-        fn click(&mut self, button: &str) {
-            let code = match button {
-                "right" => BTN_RIGHT,
-                "middle" => BTN_MIDDLE,
-                _ => BTN_LEFT,
-            };
-            self.press(code);
+        fn click(&mut self, button: &str, count: u32) {
+            let code = button_code(button);
+            for i in 0..count.clamp(1, 5) {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                self.press(code);
+            }
+        }
+
+        fn button(&mut self, button: &str, down: bool) {
+            self.emit(EV_KEY, button_code(button), down as i32);
+            self.sync();
         }
 
         fn scroll(&mut self, dx: i32, dy: i32) {
@@ -250,7 +325,7 @@ mod uinput {
         fn key(&mut self, name: &str) {
             let parts: Vec<String> = name
                 .split('+')
-                .map(|p| p.trim().to_lowercase())
+                .map(|p| normalize_key(p.trim()))
                 .filter(|p| !p.is_empty())
                 .collect();
             let (mods, main) = match parts.split_last() {
@@ -268,6 +343,31 @@ mod uinput {
             }
             for modifier in mods.iter().rev() {
                 if let Some(code) = key_code(modifier) {
+                    self.emit(EV_KEY, code, 0);
+                }
+            }
+            self.sync();
+        }
+
+        fn key_state(&mut self, name: &str, down: bool) {
+            if let Some(code) = key_code(&normalize_key(name)) {
+                self.emit(EV_KEY, code, down as i32);
+                self.sync();
+            }
+        }
+
+        fn media(&mut self, action: &str) {
+            if let Some(code) = media_key(action).and_then(key_code) {
+                self.press(code);
+            }
+        }
+
+        fn release_all(&mut self) {
+            for code in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE] {
+                self.emit(EV_KEY, code, 0);
+            }
+            for name in ["ctrl", "alt", "shift", "super"] {
+                if let Some(code) = key_code(name) {
                     self.emit(EV_KEY, code, 0);
                 }
             }
@@ -293,8 +393,20 @@ mod uinput {
                             let lower: String = ch.to_lowercase().collect();
                             if let Some(code) = key_code(&lower) {
                                 self.press(code);
+                            } else {
+                                // Non-ASCII / emoji: Linux unicode entry,
+                                // Ctrl+Shift+U <hex> Enter (AirPad does
+                                // the same). Works in GTK/Qt apps; some
+                                // terminals/compositors ignore it.
+                                self.key("ctrl+shift+u");
+                                for digit in format!("{:x}", ch as u32).chars() {
+                                    let d = digit.to_string();
+                                    if let Some(code) = key_code(&d) {
+                                        self.press(code);
+                                    }
+                                }
+                                self.press(key_code("enter").unwrap());
                             }
-                            // Unknown characters are skipped.
                         }
                     }
                 }
@@ -310,6 +422,8 @@ mod uinput {
         "k", "l", ";", "'", "`", "shift", "\\", "z", "x", "c", "v", "b",
         "n", "m", ",", ".", "/", "alt", "space", "up", "down", "left",
         "right", "home", "end", "pageup", "pagedown", "delete", "insert",
-        "super",
+        "super", "capslock", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+        "f8", "f9", "f10", "f11", "f12", "mute", "volumedown", "volumeup",
+        "playpause", "nextsong", "prevsong", "stopcd",
     ];
 }
