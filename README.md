@@ -261,7 +261,7 @@ not a promise:
 - **Input injection (Linux)**: a virtual device on `/dev/uinput`, ioctls
   issued directly — works on Wayland (Hyprland) and X11 alike. Without
   uinput access, zeiger logs events instead of injecting them and says so.
-  Windows (`SendInput`) and macOS (`CoreGraphics`) backends plug into the
+  macOS (`CoreGraphics`) backend plugs into the
   same trait; they currently log.
 - **Clipboard**: `wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on X11,
   `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
@@ -342,14 +342,15 @@ AP/client isolation on the router).
 | --- | --- | --- | --- |
 | Linux (Wayland) | ✅ | ✅ `/dev/uinput` | ✅ `wl-copy`/`wl-paste` |
 | Linux (X11) | ✅ | ✅ `/dev/uinput` | ✅ `xclip`/`xsel` |
-| Windows | ✅ | 🚧 logged, not injected | 🚧 |
+| Windows | ✅ | ✅ `SendInput` | ✅ Win32 clipboard |
 | macOS | ✅ | 🚧 logged, not injected | ✅ `pbcopy`/`pbpaste` |
 
 Release binaries are built by GitHub Actions for Linux x86_64, Windows
-x86_64, and macOS arm64 + x86_64 on every `v*` tag. Windows
-(`SendInput`) and macOS (`CoreGraphics`) injection backends are roadmap
-items; the trait they plug into already exists. The phone side works in
-any modern mobile browser.
+x86_64, and macOS arm64 + x86_64 on every `v*` tag. macOS
+(`CoreGraphics`) injection is the remaining backend roadmap item; the
+trait it plugs into already exists. On Windows, typing uses
+`KEYEVENTF_UNICODE`, so emoji/non-ASCII text works without a layout
+dance. The phone side works in any modern mobile browser.
 
 ## zeiger vs AirPad
 
@@ -363,7 +364,7 @@ shortcuts, F-keys, media keys, text streaming, settings — into a web
 page, and strips everything else to a skeleton: one binary, one
 command, one QR scan, nothing installed on the phone, no tray icon.
 What it gives up (for now): TLS, auto-discovery, trusted-device
-identity, Windows/macOS injection, native phone app. What it gains:
+identity, macOS injection, native phone app. What it gains:
 starting it takes one word, and the whole server is a few thousand
 lines you can read in one sitting.
 
@@ -379,14 +380,14 @@ sticky modifiers, shortcuts, F-keys, media keys, text streaming
 apps ignore), clipboard both ways on Linux/Wayland, phone settings,
 firewall first-run prompt.
 
-Stubbed or missing: Windows/macOS input injection, Windows clipboard,
-TLS, auto-discovery, autostart on boot, native phone app, non-US
-keyboard layouts.
+Stubbed or missing: macOS input injection, TLS, auto-discovery,
+autostart on boot, native phone app, non-US keyboard layouts (key
+combos; typed text is layout-independent on Windows).
 
 ## Roadmap
 
 1. TLS with a self-signed cert pinned by the QR code.
-2. Windows (`SendInput`) and macOS (`CoreGraphics`) injection backends.
+2. macOS (`CoreGraphics`) injection backend. (Windows `SendInput` landed in 0.8.0.)
 3. Autostart (`systemd --user` unit / Windows startup) + packaging
    (`cargo install zeiger`, AUR, winget).
 4. QR stays the way in — scanning is the elegance, and the alternative

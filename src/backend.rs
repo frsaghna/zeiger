@@ -1,8 +1,7 @@
 //! Input backends. Linux injects real events through /dev/uinput
-//! (works on Wayland/Hyprland and X11 alike). Windows (SendInput) and
-//! macOS (CoreGraphics) are roadmap items — until then they log events,
-//! exactly like the Python prototype did. The trait is the seam they
-//! will plug into.
+//! (works on Wayland/Hyprland and X11 alike), Windows through
+//! SendInput. macOS (CoreGraphics) is still a roadmap item — until
+//! then it logs events, exactly like the Python prototype did.
 
 pub trait InputBackend: Send {
     fn name(&self) -> &'static str;
@@ -69,6 +68,11 @@ pub fn make_backend() -> Box<dyn InputBackend> {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        return Box::new(win::SendInputBackend);
+    }
+    #[allow(unreachable_code)]
     Box::new(LogBackend)
 }
 
@@ -436,4 +440,358 @@ mod uinput {
         "f8", "f9", "f10", "f11", "f12", "mute", "volumedown", "volumeup",
         "playpause", "nextsong", "prevsong", "stopcd",
     ];
+}
+
+#[cfg(windows)]
+mod win {
+    //! SendInput backend: direct Win32 FFI, no crates. Mouse moves are
+    //! relative, side buttons are XBUTTON1/2, scroll notches become
+    //! WHEEL_DELTA units, keys are virtual-key codes, and typed text
+    //! goes through KEYEVENTF_UNICODE so emoji/non-ASCII just work.
+    use super::{media_key, normalize_key, InputBackend};
+    use std::time::Duration;
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    const MOUSEEVENTF_XDOWN: u32 = 0x0080;
+    const MOUSEEVENTF_XUP: u32 = 0x0100;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+    const XBUTTON1: u32 = 0x0001; // back
+    const XBUTTON2: u32 = 0x0002; // forward
+    const WHEEL_DELTA: i32 = 120;
+
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        flags: u32,
+        time: u32,
+        extra: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        vk: u16,
+        scan: u16,
+        flags: u32,
+        time: u32,
+        extra: usize,
+    }
+
+    #[repr(C)]
+    union InputUnion {
+        mouse: MouseInput,
+        keyboard: KeybdInput,
+    }
+
+    #[repr(C)]
+    struct Input {
+        kind: u32,
+        union: InputUnion,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+    }
+
+    fn send(inputs: &[Input]) {
+        if inputs.is_empty() {
+            return;
+        }
+        // SAFETY: inputs is a valid slice of repr(C) INPUT structs;
+        // size is the struct size Windows expects (40 bytes on x64).
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<Input>() as i32,
+            );
+        }
+    }
+
+    fn mouse(flags: u32, dx: i32, dy: i32, data: u32) -> Input {
+        Input {
+            kind: INPUT_MOUSE,
+            union: InputUnion {
+                mouse: MouseInput { dx, dy, mouse_data: data, flags, time: 0, extra: 0 },
+            },
+        }
+    }
+
+    fn key_input(vk: u16, scan: u16, flags: u32) -> Input {
+        Input {
+            kind: INPUT_KEYBOARD,
+            union: InputUnion {
+                keyboard: KeybdInput { vk, scan, flags, time: 0, extra: 0 },
+            },
+        }
+    }
+
+    /// Zeiger key name -> Windows virtual-key code (US layout).
+    fn vk_code(name: &str) -> Option<u16> {
+        Some(match name {
+            "esc" => 0x1B,
+            "backspace" => 0x08,
+            "tab" => 0x09,
+            "enter" => 0x0D,
+            "shift" => 0x10,
+            "ctrl" => 0x11,
+            "alt" => 0x12,
+            "capslock" => 0x14,
+            "space" => 0x20,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "end" => 0x23,
+            "home" => 0x24,
+            "left" => 0x25,
+            "up" => 0x26,
+            "right" => 0x27,
+            "down" => 0x28,
+            "insert" => 0x2D,
+            "delete" => 0x2E,
+            "super" | "meta" => 0x5B,
+            "-" => 0xBD,
+            "=" => 0xBB,
+            "[" => 0xDB,
+            "]" => 0xDD,
+            "\\" => 0xDC,
+            ";" => 0xBA,
+            "'" => 0xDE,
+            "`" => 0xC0,
+            "," => 0xBC,
+            "." => 0xBE,
+            "/" => 0xBF,
+            // Media keys (VK_VOLUME_*, VK_MEDIA_*).
+            "mute" => 0xAD,
+            "volumedown" => 0xAE,
+            "volumeup" => 0xAF,
+            "nextsong" => 0xB0,
+            "prevsong" => 0xB1,
+            "stopcd" => 0xB2,
+            "playpause" => 0xB3,
+            _ => {
+                let mut chars = name.chars();
+                match (chars.next(), chars.next()) {
+                    // Letters/digits: VK code is the uppercase ASCII.
+                    (Some(c), None) if c.is_ascii_alphanumeric() => {
+                        c.to_ascii_uppercase() as u16
+                    }
+                    // f1..f12 -> VK_F1..VK_F12 (0x70..).
+                    (Some('f'), Some(d)) => {
+                        let n: u16 = name[1..].parse().ok()?;
+                        if (1..=12).contains(&n) {
+                            0x6F + n
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        })
+    }
+
+    /// Keys that need KEYEVENTF_EXTENDEDKEY to be told apart from the
+    /// numpad cluster (arrows, navigation block, Windows key).
+    fn is_extended(name: &str) -> bool {
+        matches!(
+            name,
+            "up" | "down" | "left" | "right" | "home" | "end" | "pageup"
+                | "pagedown" | "insert" | "delete" | "super" | "meta"
+        )
+    }
+
+    fn key_event(name: &str, down: bool) -> Option<Input> {
+        let vk = vk_code(name)?;
+        let mut flags = if down { 0 } else { KEYEVENTF_KEYUP };
+        if is_extended(name) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        Some(key_input(vk, 0, flags))
+    }
+
+    fn button_flags(button: &str, down: bool) -> (u32, u32) {
+        match (button, down) {
+            ("right", true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            ("right", false) => (MOUSEEVENTF_RIGHTUP, 0),
+            ("middle", true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            ("middle", false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            ("back" | "side", true) => (MOUSEEVENTF_XDOWN, XBUTTON1),
+            ("back" | "side", false) => (MOUSEEVENTF_XUP, XBUTTON1),
+            ("forward" | "extra", true) => (MOUSEEVENTF_XDOWN, XBUTTON2),
+            ("forward" | "extra", false) => (MOUSEEVENTF_XUP, XBUTTON2),
+            (_, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (_, false) => (MOUSEEVENTF_LEFTUP, 0),
+        }
+    }
+
+    pub struct SendInputBackend;
+
+    impl SendInputBackend {
+        fn press_key(&mut self, name: &str) {
+            let mut inputs = Vec::new();
+            if let Some(down) = key_event(name, true) {
+                inputs.push(down);
+            }
+            if let Some(up) = key_event(name, false) {
+                inputs.push(up);
+            }
+            send(&inputs);
+        }
+    }
+
+    impl InputBackend for SendInputBackend {
+        fn name(&self) -> &'static str {
+            "sendinput"
+        }
+
+        fn move_rel(&mut self, dx: i32, dy: i32) {
+            if dx != 0 || dy != 0 {
+                send(&[mouse(MOUSEEVENTF_MOVE, dx, dy, 0)]);
+            }
+        }
+
+        fn click(&mut self, button: &str, count: u32) {
+            // Hold briefly, same as uinput: zero-duration down+up can
+            // be coalesced by apps.
+            for i in 0..count.clamp(1, 5) {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                self.button(button, true);
+                std::thread::sleep(Duration::from_millis(40));
+                self.button(button, false);
+            }
+        }
+
+        fn button(&mut self, button: &str, down: bool) {
+            let (flags, data) = button_flags(button, down);
+            send(&[mouse(flags, 0, 0, data)]);
+        }
+
+        fn scroll(&mut self, dx: i32, dy: i32) {
+            // Page sends wheel notches (Linux REL_WHEEL units);
+            // Windows wants WHEEL_DELTA per notch, positive = up/right.
+            let mut inputs = Vec::new();
+            if dy != 0 {
+                inputs.push(mouse(MOUSEEVENTF_WHEEL, 0, 0, (dy * WHEEL_DELTA) as u32));
+            }
+            if dx != 0 {
+                inputs.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, (dx * WHEEL_DELTA) as u32));
+            }
+            send(&inputs);
+        }
+
+        fn key(&mut self, name: &str) {
+            let parts: Vec<String> = name
+                .split('+')
+                .map(|p| normalize_key(p.trim()))
+                .filter(|p| !p.is_empty())
+                .collect();
+            let (mods, main) = match parts.split_last() {
+                Some((main, mods)) => (mods, Some(main.as_str())),
+                None => (&[][..], None),
+            };
+            let mut inputs: Vec<Input> =
+                mods.iter().filter_map(|m| key_event(m, true)).collect();
+            if let Some(main) = main {
+                if let (Some(down), Some(up)) = (key_event(main, true), key_event(main, false)) {
+                    inputs.push(down);
+                    inputs.push(up);
+                } else if main.chars().count() == 1 {
+                    // Unknown single char: send it as unicode text.
+                    send(&inputs);
+                    inputs.clear();
+                    self.type_text(main);
+                }
+            }
+            inputs.extend(mods.iter().rev().filter_map(|m| key_event(m, false)));
+            send(&inputs);
+        }
+
+        fn key_state(&mut self, name: &str, down: bool) {
+            if let Some(input) = key_event(&normalize_key(name), down) {
+                send(&[input]);
+            }
+        }
+
+        fn media(&mut self, action: &str) {
+            if let Some(name) = media_key(action) {
+                self.press_key(name);
+            }
+        }
+
+        fn release_all(&mut self) {
+            let mut inputs = Vec::new();
+            for button in ["left", "right", "middle", "back", "forward"] {
+                let (flags, data) = button_flags(button, false);
+                inputs.push(mouse(flags, 0, 0, data));
+            }
+            for name in ["ctrl", "alt", "shift", "super"] {
+                if let Some(input) = key_event(name, false) {
+                    inputs.push(input);
+                }
+            }
+            send(&inputs);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            // KEYEVENTF_UNICODE: layout-independent, handles emoji and
+            // non-ASCII directly (surrogate pairs sent as two units).
+            let mut inputs = Vec::new();
+            for ch in text.chars() {
+                match ch {
+                    '\n' => {
+                        if let (Some(d), Some(u)) =
+                            (key_event("enter", true), key_event("enter", false))
+                        {
+                            inputs.push(d);
+                            inputs.push(u);
+                        }
+                    }
+                    '\t' => {
+                        if let (Some(d), Some(u)) =
+                            (key_event("tab", true), key_event("tab", false))
+                        {
+                            inputs.push(d);
+                            inputs.push(u);
+                        }
+                    }
+                    _ => {
+                        let mut buf = [0u16; 2];
+                        for unit in ch.encode_utf16(&mut buf) {
+                            inputs.push(key_input(0, *unit, KEYEVENTF_UNICODE));
+                            inputs.push(key_input(
+                                0,
+                                *unit,
+                                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                            ));
+                        }
+                    }
+                }
+            }
+            // SendInput takes the whole batch; chunk to stay polite
+            // with very long pastes.
+            for chunk in inputs.chunks(512) {
+                send(chunk);
+            }
+        }
+    }
 }

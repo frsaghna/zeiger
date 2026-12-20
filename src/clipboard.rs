@@ -1,7 +1,7 @@
-//! Clipboard bridge via the platform's own tools, same candidates and
-//! order as the Python version: wl-copy/wl-paste (Wayland), xclip/xsel
-//! (X11), pbcopy/pbpaste (macOS). Windows has no candidate yet — the
-//! route reports "no clipboard tool found", same as before.
+//! Clipboard bridge: Win32 CF_UNICODETEXT directly on Windows; the
+//! platform's own tools elsewhere, same candidates and order as the
+//! Python version: wl-copy/wl-paste (Wayland), xclip/xsel (X11),
+//! pbcopy/pbpaste (macOS).
 
 use std::env;
 use std::io::{Read, Write};
@@ -92,6 +92,11 @@ fn wait_with_timeout(child: &mut Child) -> bool {
 }
 
 pub fn clipboard_set(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        return win_clip::set(text);
+    }
+    #[allow(unreachable_code)]
     let extra_env = clipboard_env();
     let candidates: &[&[&str]] = &[
         &["wl-copy"],
@@ -121,6 +126,11 @@ pub fn clipboard_set(text: &str) -> bool {
 }
 
 pub fn clipboard_get() -> Option<String> {
+    #[cfg(windows)]
+    {
+        return win_clip::get();
+    }
+    #[allow(unreachable_code)]
     let extra_env = clipboard_env();
     let candidates: &[&[&str]] = &[
         &["wl-paste", "--no-newline"],
@@ -151,4 +161,109 @@ pub fn clipboard_get() -> Option<String> {
         }
     }
     None
+}
+
+/// Windows clipboard via Win32 directly (CF_UNICODETEXT), no
+/// PowerShell round-trip. OpenClipboard can fail while another app
+/// holds the clipboard, so retry briefly.
+#[cfg(windows)]
+mod win_clip {
+    use std::ffi::c_void;
+    use std::time::Duration;
+
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn GetClipboardData(format: u32) -> *mut c_void;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+        fn GlobalSize(mem: *mut c_void) -> usize;
+    }
+
+    fn open() -> bool {
+        for _ in 0..10 {
+            // SAFETY: null hwnd = clipboard associated with current task.
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    pub fn set(text: &str) -> bool {
+        let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = units.len() * 2;
+        // SAFETY: standard clipboard sequence; on SetClipboardData
+        // success the system owns the allocation, on failure we free.
+        unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if mem.is_null() {
+                return false;
+            }
+            let ptr = GlobalLock(mem) as *mut u16;
+            if ptr.is_null() {
+                GlobalFree(mem);
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+            GlobalUnlock(mem);
+            if !open() {
+                GlobalFree(mem);
+                return false;
+            }
+            EmptyClipboard();
+            let ok = !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+            if !ok {
+                GlobalFree(mem);
+            }
+            CloseClipboard();
+            ok
+        }
+    }
+
+    pub fn get() -> Option<String> {
+        // SAFETY: read-only clipboard access under OpenClipboard;
+        // handle stays owned by the system, we only lock/copy/unlock.
+        unsafe {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                return None;
+            }
+            if !open() {
+                return None;
+            }
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let ptr = GlobalLock(mem) as *const u16;
+            if ptr.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let max = GlobalSize(mem) / 2;
+            let mut len = 0;
+            while len < max && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            GlobalUnlock(mem);
+            CloseClipboard();
+            Some(text)
+        }
+    }
 }
