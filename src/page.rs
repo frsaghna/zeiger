@@ -40,8 +40,12 @@ pub const PAGE: &str = r##"<!doctype html>
   nav button{flex:1;padding:11px 2px;font-size:11px;letter-spacing:.12em;
              background:none;border:none;border-radius:0;color:var(--dim)}
   nav button.on{background:none;color:var(--fg);box-shadow:inset 0 -2px 0 var(--fg)}
+  /* touch-action:pan-y, NOT none: tab content must scroll even
+     when the finger starts on a button (Kaf's bug). The browser
+     takes over vertical drags as scroll and fires pointercancel;
+     taps/holds still reach the button. Only #pad is none. */
   button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
-         padding:13px 6px;font:inherit;font-size:13px;touch-action:none;user-select:none;-webkit-user-select:none}
+         padding:13px 6px;font:inherit;font-size:13px;touch-action:pan-y;user-select:none;-webkit-user-select:none}
   button:active{background:var(--line)}
   button.on{background:var(--active);color:var(--onactive)}
   .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding-bottom:10px}
@@ -303,14 +307,35 @@ document.querySelectorAll("#mods button").forEach(b => b.onclick = () => {
 });
 
 // ---------- mouse buttons: tap = click, hold = held ----------
+// Hold vs scroll: with touch-action:pan-y the browser may claim
+// a vertical drag starting here as tab scroll and fire
+// pointercancel. Sending button-down instantly would turn every
+// such scroll into a stray click, so engagement waits HOLD_MS:
+// release before that = plain click (down+up), still holding =
+// held, move/cancel before that = scroll, nothing sent.
+const BTN_HOLD_MS = 90, BTN_SLOP = 10;
 for (const [id, btn] of [["btnLeft","left"],["btnMid","middle"],["btnRight","right"]]) {
-  const el = $(id); let held = false;
-  el.addEventListener("pointerdown", e => { e.preventDefault(); held = true;
-    post({type:"button", button:btn, state:"down"}); buzz(); });
-  const up = () => { if (held) { held = false; post({type:"button", button:btn, state:"up"}); } };
-  el.addEventListener("pointerup", up);
-  el.addEventListener("pointercancel", up);
-  el.addEventListener("pointerleave", up);
+  const el = $(id);
+  let held = false, timer = null, sx = 0, sy = 0;
+  const engage = () => { timer = null; held = true;
+    post({type:"button", button:btn, state:"down"}); buzz(); };
+  const cancelPending = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
+  el.addEventListener("pointerdown", e => {
+    sx = e.clientX; sy = e.clientY; cancelPending();
+    timer = setTimeout(engage, BTN_HOLD_MS);
+  });
+  el.addEventListener("pointermove", e => {
+    if (timer !== null && Math.hypot(e.clientX - sx, e.clientY - sy) > BTN_SLOP)
+      cancelPending();  // it's a scroll, not a hold
+  });
+  el.addEventListener("pointerup", () => {
+    if (timer !== null) { cancelPending(); engage(); }  // tap = click
+    if (held) { held = false; post({type:"button", button:btn, state:"up"}); }
+  });
+  const abort = () => { cancelPending();
+    if (held) { held = false; post({type:"button", button:btn, state:"up"}); } };
+  el.addEventListener("pointercancel", abort);  // browser took it as scroll
+  el.addEventListener("pointerleave", abort);
 }
 
 // ---------- key grids ----------
