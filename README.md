@@ -87,7 +87,10 @@ Tray GUIs suck.
   remembers your answer. Never opens a port silently.
 - **Wayland-native input** — virtual device on `/dev/uinput`, so it works
   on Hyprland/Wayland and X11 alike. No `ydotool`/`xdotool`.
-- **OLED-black phone UI** — one self-contained page, monospace, minimal.
+- **OLED-black phone UI** — screen split in half: trackpad owns the top
+  half, always; bottom half is tabs (mouse / keys / media / clipboard /
+  settings) over a chat-style input bar pinned at the very bottom, so
+  typing never needs a mode switch. One self-contained page, monospace, minimal.
 
 ## Install
 
@@ -189,7 +192,9 @@ the Python version, so swapping binaries keeps your answer.
 | Three-finger swipe ↑ / ↓ | Launcher (`Super+Space`) / scratchpad (`Super+S`) |
 | `left` / `mid` / `right` buttons | Tap to click, hold to keep held |
 | `ctrl` / `alt` / `shift` / `super` | Sticky modifier latches |
-| KEYS tab | Shortcuts, F1–F12, navigation, text streaming |
+| MOUSE tab | Holdable buttons, sticky modifiers, navigation keys |
+| KEYS tab | Shortcuts, F1–F12, navigation, text streaming toggle |
+| Input bar (always visible) | Type, tap ↑ or Enter to send to the PC |
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard to the phone |
@@ -237,9 +242,10 @@ the Python version, so swapping binaries keeps your answer.
   `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
   plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
   first. That is a browser rule, not a zeiger bug; HTTPS would fix it.
-- **Phone UI**: one self-contained page (dark OLED or light), tabbed
-  pad / keys / media / clipboard / settings. Held buttons/modifiers
-  are released if the page hides.
+- **Phone UI**: one self-contained page (dark OLED or light). Top half
+  is the trackpad; bottom half is tabs (mouse / keys / media / clipboard /
+  settings) with a chat-style input bar pinned under the tab content.
+  Held buttons/modifiers are released if the page hides.
 
 ## Security model
 

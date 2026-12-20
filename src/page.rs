@@ -1,6 +1,8 @@
 //! The phone UI: one self-contained page, no app install.
 //! AirPad parity in a web page: touchpad / shortcuts / media /
-//! clipboard / settings tabs, sticky modifiers, double-tap,
+//! clipboard / settings tabs under a permanent top-half
+//! trackpad, chat-style input bar pinned at the bottom,
+//! sticky modifiers, double-tap,
 //! tap-hold-drag, 2-finger scroll (both axes), 3-finger tap/swipes,
 //! F-keys, media keys, text streaming, sensitivity / natural scroll /
 //! haptics / theme / wake-lock settings (localStorage).
@@ -11,40 +13,71 @@ pub const PAGE: &str = r##"<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>zeiger</title>
 <style>
+  /* Layout (Kaf's spec): screen split in half. Top half is the
+     trackpad, always. Bottom half, top to bottom: tabs, tab
+     content, and an input bar pinned at the very bottom outside
+     the tab content — chat-app intuitive, typing never needs a
+     mode switch. OLED black, hairlines, mono: an instrument,
+     not an app. No webfont: single binary on a LAN, and mono
+     IS the brand. */
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  :root{--bg:#000;--fg:#eee;--dim:#999;--card:#111;--line:#333;--active:#eee;--onactive:#000}
+  :root{--bg:#000;--fg:#eee;--dim:#888;--card:#0d0d0d;--line:#262626;--active:#eee;--onactive:#000}
   body.light{--bg:#f4f4f4;--fg:#111;--dim:#555;--card:#fff;--line:#bbb;--active:#111;--onactive:#fff}
   body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-monospace,Menlo,monospace;
        height:100dvh;display:flex;flex-direction:column;overflow:hidden}
-  header{padding:10px 14px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--dim)}
-  header b{color:var(--fg);letter-spacing:.2em}
-  nav{display:flex;gap:6px;padding:0 10px 8px}
-  nav button{flex:1;padding:9px 2px;font-size:11px;letter-spacing:.08em}
-  button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;
-         padding:14px 6px;font:inherit;font-size:13px;touch-action:none;user-select:none;-webkit-user-select:none}
+  /* ---- top half: trackpad ---- */
+  #padWrap{flex:0 0 50dvh;position:relative;border-bottom:1px solid var(--line)}
+  #pad{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none}
+  #padHint{position:absolute;left:14px;bottom:10px;color:var(--dim);font-size:11px;
+           line-height:1.8;pointer-events:none}
+  header{position:absolute;top:0;left:0;right:0;padding:10px 14px;display:flex;
+         justify-content:space-between;align-items:center;font-size:12px;color:var(--dim);
+         pointer-events:none}
+  header b{color:var(--fg);letter-spacing:.25em;font-size:13px}
+  /* ---- bottom half: tabs / content / input bar ---- */
+  #bottom{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+  nav{display:flex;border-bottom:1px solid var(--line)}
+  nav button{flex:1;padding:11px 2px;font-size:11px;letter-spacing:.12em;
+             background:none;border:none;border-radius:0;color:var(--dim)}
+  nav button.on{background:none;color:var(--fg);box-shadow:inset 0 -2px 0 var(--fg)}
+  button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
+         padding:13px 6px;font:inherit;font-size:13px;touch-action:none;user-select:none;-webkit-user-select:none}
   button:active{background:var(--line)}
   button.on{background:var(--active);color:var(--onactive)}
-  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto}
+  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding-bottom:10px}
   .tab.show{display:flex}
-  #pad{flex:1;margin:0 10px;border:1px solid var(--line);border-radius:14px;touch-action:none;
-       display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;
-       user-select:none;-webkit-user-select:none;text-align:center;padding:16px;line-height:1.9}
   .row{display:flex;gap:8px;padding:10px 10px 0}
   .row button{flex:1}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 10px 0}
   .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 10px 0}
   .grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px 10px 0}
   h3{margin:16px 10px 0;font-size:11px;letter-spacing:.15em;color:var(--dim);font-weight:normal}
-  input,textarea{flex:3;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:10px;
-                 padding:12px;font:inherit;font-size:14px;min-width:0;width:100%}
-  #status{padding:10px 14px;font-size:12px;color:var(--dim);min-height:16px}
+  textarea{flex:3;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;
+           padding:12px;font:inherit;font-size:14px;min-width:0;width:100%}
+  #status{position:absolute;left:14px;right:14px;bottom:64px;font-size:11px;color:var(--dim);
+          pointer-events:none;text-shadow:0 1px 0 var(--bg)}
   .set{display:flex;justify-content:space-between;align-items:center;padding:14px 10px 0;font-size:13px}
   .set button{flex:0 0 76px;padding:9px 6px}
   input[type=range]{flex:0 0 45%;padding:0}
+  /* ---- input bar: pinned, outside tab content, chat-style ---- */
+  #inputBar{display:flex;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+            border-top:1px solid var(--line);background:var(--bg)}
+  #text{flex:1;min-width:0;background:var(--card);color:var(--fg);border:1px solid var(--line);
+        border-radius:999px;padding:12px 16px;font:inherit;font-size:15px;outline:none}
+  #text:focus{border-color:var(--dim)}
+  @media (max-height:480px){#padHint{display:none}}
+  #sendEnter{flex:0 0 48px;border-radius:999px;background:var(--active);color:var(--onactive);
+             font-size:17px;padding:0}
 </style></head><body>
-<header><b>ZEIGER</b><span id="conn">connecting…</span></header>
+<div id="padWrap">
+  <div id="pad"></div>
+  <header><b>ZEIGER</b><span id="conn">connecting…</span></header>
+  <div id="padHint">drag move · tap click · tap-hold-drag<br>two fingers scroll / swipe ←→ · three tap mid</div>
+</div>
+
+<div id="bottom">
 <nav>
-  <button data-tab="padTab" class="on">PAD</button>
+  <button data-tab="padTab" class="on">MOUSE</button>
   <button data-tab="keysTab">KEYS</button>
   <button data-tab="mediaTab">MEDIA</button>
   <button data-tab="clipTab">CLIP</button>
@@ -52,7 +85,6 @@ pub const PAGE: &str = r##"<!doctype html>
 </nav>
 
 <section id="padTab" class="tab show">
-  <div id="pad">drag move · tap click · double-tap<br>tap-hold-drag select · two fingers scroll<br>two-finger swipe ←→ back/forward<br>two-finger tap right · three-finger tap mid<br>three-finger swipe workspaces</div>
   <div class="row">
     <button id="btnLeft">left</button><button id="btnMid">mid</button><button id="btnRight">right</button>
   </div>
@@ -64,12 +96,10 @@ pub const PAGE: &str = r##"<!doctype html>
 </section>
 
 <section id="keysTab" class="tab">
-  <h3>TEXT STREAMING</h3>
-  <div class="row"><input id="text" placeholder="type here, stream or send" autocomplete="off"></div>
+  <h3>TEXT</h3>
   <div class="row">
     <button id="streamToggle">stream: off</button>
-    <button id="sendText">send</button>
-    <button id="sendEnter">send ⏎</button>
+    <button id="sendText">send, no enter</button>
   </div>
   <h3>SHORTCUTS</h3>
   <div class="grid" id="shortcuts"></div>
@@ -116,6 +146,11 @@ pub const PAGE: &str = r##"<!doctype html>
 </section>
 
 <div id="status"></div>
+<div id="inputBar">
+  <input id="text" placeholder="type to PC…" autocomplete="off" enterkeyhint="send">
+  <button id="sendEnter" aria-label="send">↑</button>
+</div>
+</div>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
 const status = document.getElementById("status");
