@@ -48,7 +48,10 @@ pub const PAGE: &str = r##"<!doctype html>
          padding:13px 6px;font:inherit;font-size:13px;touch-action:pan-y;user-select:none;-webkit-user-select:none}
   button:active{background:var(--line)}
   button.on{background:var(--active);color:var(--onactive)}
-  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding-bottom:10px}
+  /* pan-y here too: vertical drags scroll the tab content,
+     horizontal drags reach the swipe-to-switch-tabs handler */
+  .tab{display:none;flex:1;flex-direction:column;min-height:0;overflow-y:auto;padding-bottom:10px;
+       touch-action:pan-y}
   .tab.show{display:flex}
   .row{display:flex;gap:8px;padding:10px 10px 0}
   .row button{flex:1}
@@ -280,11 +283,61 @@ async function ping(){
 ping(); setInterval(ping, 5000);
 
 // ---------- tabs ----------
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
-  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
-  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("show", t.id === b.dataset.tab));
-  buzz();
-});
+const tabBtns = [...document.querySelectorAll("nav button")];
+const tabSecs = [...document.querySelectorAll(".tab")];
+let tabIdx = 0;
+function showTab(i) {
+  tabIdx = Math.max(0, Math.min(tabBtns.length - 1, i));  // clamp, no wrap
+  tabBtns.forEach((x, j) => x.classList.toggle("on", j === tabIdx));
+  tabSecs.forEach(t => t.classList.toggle("show", t.id === tabBtns[tabIdx].dataset.tab));
+}
+tabBtns.forEach((b, i) => b.onclick = () => { showTab(i); buzz(); });
+
+// Swipe left/right on the tab CONTENT switches tabs (left =
+// next, right = previous, clamps at both ends). Axis-locked
+// like the pad's two-finger swipe: horizontal-dominant locks to
+// swipe, vertical-dominant is abandoned to native scroll
+// (touch-action:pan-y hands it to the browser). Fires once per
+// swipe at TAB_SWIPE_FIRE px, lift to re-arm. The click a
+// button under the finger would otherwise get on release is
+// suppressed briefly. Slider/textarea starts are excluded —
+// those own horizontal drags. Pad (top half) untouched.
+const TAB_SWIPE_LOCK = 18, TAB_SWIPE_FIRE = 56;
+for (const sec of tabSecs) {
+  let pid = null, sx = 0, sy = 0, locked = false, fired = false, suppressUntil = 0;
+  sec.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse") return;
+    if (pid !== null) { pid = null; return; }  // second finger cancels
+    if (e.target.closest("textarea,input,select")) return;
+    pid = e.pointerId; sx = e.clientX; sy = e.clientY;
+    locked = false; fired = false;
+  });
+  sec.addEventListener("pointermove", e => {
+    if (e.pointerId !== pid || fired) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!locked) {
+      if (Math.abs(dy) > TAB_SWIPE_LOCK && Math.abs(dy) >= Math.abs(dx)) {
+        pid = null; return;  // vertical: it's a scroll
+      }
+      if (Math.abs(dx) > TAB_SWIPE_LOCK && Math.abs(dx) > 1.4 * Math.abs(dy)) locked = true;
+      else return;
+    }
+    if (Math.abs(dx) >= TAB_SWIPE_FIRE) {
+      fired = true;
+      suppressUntil = Date.now() + 500;
+      const next = tabIdx + (dx < 0 ? 1 : -1);
+      if (next >= 0 && next < tabBtns.length) { showTab(next); buzz(); }
+    }
+  });
+  const end = e => { if (e.pointerId === pid) pid = null; };
+  sec.addEventListener("pointerup", end);
+  sec.addEventListener("pointercancel", end);
+  sec.addEventListener("click", e => {
+    if (Date.now() < suppressUntil) {
+      suppressUntil = 0; e.preventDefault(); e.stopPropagation();
+    }
+  }, true);
+}
 
 // ---------- sticky modifiers (physically held via key down/up) ----------
 const latched = new Set();
