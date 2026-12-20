@@ -290,9 +290,13 @@ toggleBtn("setTheme", "light", () => document.body.classList.toggle("light", S.l
 // ---------- touchpad gestures ----------
 // Cursor: acceleration + sub-pixel, NO inertia. Scroll: inertia yes.
 const pad = $("pad");
+// AirPad thresholds (250ms/6px native) loosened for glass + browser
+// touch sampling: a human tap is often ~300ms with centroid jitter.
+const TAP_MS = 350, TAP_SLOP = 14;
+const DOUBLE_TAP_MS = 350, DOUBLE_TAP_RADIUS = 56, HOLD_MS = 400;
 let touches = new Map(), maxFingers = 0, startT = 0, moved = 0;
 let accX = 0, accY = 0;
-let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragCandidate = false, dragging = false;
+let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
 let threeStart = null, threeFired = false;
 
@@ -317,20 +321,48 @@ function startScrollInertia(){
 function endDrag(){
   if (dragging) { dragging = false; post({type:"button", button:"left", state:"up"}); }
 }
+function cancelHold(){
+  if (holdTimer !== null) clearTimeout(holdTimer);
+  holdTimer = null;
+}
+function beginDrag(){
+  if (dragging) return;
+  dragging = true;
+  post({type:"button", button:"left", state:"down"});
+  buzz();
+}
 
 pad.addEventListener("touchstart", e => {
   e.preventDefault();
   stopScrollInertia();
+  if (touches.size === 0) {
+    // Fresh gesture: reset per-gesture state (threeFired included —
+    // leaving it set used to kill every later tap).
+    maxFingers = 0; moved = 0; threeFired = false;
+    startT = Date.now(); accX = accY = 0;
+  }
   for (const t of e.changedTouches)
     touches.set(t.identifier, {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY});
   maxFingers = Math.max(maxFingers, touches.size);
   if (touches.size === 1 && maxFingers === 1) {
-    startT = Date.now(); moved = 0; accX = accY = 0;
     const t = e.changedTouches[0];
-    // Second touch right after a tap, near it: tap-hold-drag candidate.
-    dragCandidate = Date.now() - lastTapEnd < 300 &&
-                    Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 48;
+    if (Date.now() - lastTapEnd < DOUBLE_TAP_MS &&
+        Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < DOUBLE_TAP_RADIUS) {
+      // Tap-then-hold drag (AirPad): button goes down NOW, on the
+      // second touch, so the grab point doesn't shift while moving.
+      // Released without moving, down+up is just the second click.
+      lastTapEnd = 0;
+      beginDrag();
+    } else {
+      // Press-hold-drag: hold still, button grabs, then drag.
+      cancelHold();
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        if (touches.size === 1 && moved <= 10) beginDrag();
+      }, HOLD_MS);
+    }
   }
+  if (touches.size === 2) { cancelHold(); endDrag(); }
   if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); }
   if (touches.size === 3) {
     const pts = [...touches.values()];
@@ -351,11 +383,7 @@ pad.addEventListener("touchmove", e => {
     const dx = Math.trunc(accX), dy = Math.trunc(accY);
     accX -= dx; accY -= dy;
     moved = Math.max(moved, Math.hypot(t.clientX - prev.sx, t.clientY - prev.sy));
-    if (dragCandidate && !dragging && moved > 6) {
-      dragging = true;
-      post({type:"button", button:"left", state:"down"});
-      buzz();
-    }
+    if (moved > 10) cancelHold(); // it's a move, not a hold
     if (dx || dy) post({type:"move", dx, dy});
     touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
   } else if (touches.size === 2) {
@@ -402,13 +430,22 @@ pad.addEventListener("touchmove", e => {
 
 pad.addEventListener("touchend", e => {
   e.preventDefault();
-  for (const t of e.changedTouches) touches.delete(t.identifier);
+  // Final displacement of the lifted finger (AirPad's totalDisplacement),
+  // captured before deleting it from the map.
+  let endDisp = moved;
+  for (const t of e.changedTouches) {
+    const p = touches.get(t.identifier);
+    if (p) endDisp = Math.hypot(t.clientX - p.sx, t.clientY - p.sy);
+    touches.delete(t.identifier);
+  }
   if (touches.size > 0) return;
-  const quick = Date.now() - startT < 250;
+  cancelHold();
+  const quick = Date.now() - startT <= TAP_MS;
+  const still = maxFingers === 1 ? endDisp <= TAP_SLOP : moved <= TAP_SLOP;
   if (dragging) {
     endDrag();
     lastTapEnd = 0;
-  } else if (quick && moved < 8 && !threeFired) {
+  } else if (quick && still && !threeFired) {
     const btn = maxFingers === 3 ? "middle" : maxFingers === 2 ? "right" : "left";
     post({type:"click", button:btn, count:1}); buzz();
     if (btn === "left") {
@@ -418,16 +455,17 @@ pad.addEventListener("touchend", e => {
   } else if (maxFingers === 2 && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
     startScrollInertia();
   }
-  maxFingers = 0; dragCandidate = false; threeStart = null;
+  maxFingers = 0; threeStart = null; threeFired = false;
 }, {passive:false});
 
 pad.addEventListener("touchcancel", () => {
-  touches.clear(); maxFingers = 0; endDrag();
+  touches.clear(); maxFingers = 0; threeFired = false;
+  cancelHold(); endDrag();
 });
 
 // Never leave a button/modifier held when the page goes away.
 function releaseAll(){
-  endDrag(); releaseMods();
+  cancelHold(); endDrag(); releaseMods();
   post({type:"release_all"});
 }
 document.addEventListener("visibilitychange", () => {

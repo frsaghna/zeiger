@@ -298,12 +298,18 @@ mod uinput {
         }
 
         fn click(&mut self, button: &str, count: u32) {
+            // Hold the button briefly: a zero-duration down+up can be
+            // missed or coalesced by compositors/apps.
             let code = button_code(button);
             for i in 0..count.clamp(1, 5) {
                 if i > 0 {
-                    std::thread::sleep(Duration::from_millis(40));
+                    std::thread::sleep(Duration::from_millis(60));
                 }
-                self.press(code);
+                self.emit(EV_KEY, code, 1);
+                self.sync();
+                std::thread::sleep(Duration::from_millis(40));
+                self.emit(EV_KEY, code, 0);
+                self.sync();
             }
         }
 

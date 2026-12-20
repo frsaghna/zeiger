@@ -62,7 +62,7 @@ Tray GUIs suck.
 
 - **Trackpad** — drag to move (sub-pixel accumulation, acceleration curve,
   *no* cursor inertia — the pointer stops when your finger does), tap to
-  click, double-tap, tap-hold-drag for text selection / window dragging,
+  click, double-tap, tap-hold / press-hold drag for text selection / window dragging,
   two-finger scroll on both axes (scrolling *does* keep inertia),
   two-finger tap for right-click, three-finger tap for middle-click,
   three-finger swipes for workspaces, plus holdable left/mid/right buttons.
@@ -177,7 +177,7 @@ the Python version, so swapping binaries keeps your answer.
 | Drag one finger | Move cursor (acceleration, no inertia) |
 | Tap | Left click |
 | Double-tap | Double click |
-| Tap, then hold + drag | Drag: text selection, window move |
+| Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move |
 | Two-finger drag | Scroll, both axes (inertia on flick) |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
