@@ -64,6 +64,7 @@ Tray GUIs suck.
   *no* cursor inertia — the pointer stops when your finger does), tap to
   click, double-tap, tap-hold / press-hold drag for text selection / window dragging,
   two-finger scroll on both axes (scrolling *does* keep inertia),
+  two-finger swipe left/right for back/forward like mouse side buttons,
   two-finger tap for right-click, three-finger tap for middle-click,
   three-finger swipes for workspaces, plus holdable left/mid/right buttons.
 - **Keyboard** — sticky Ctrl/Alt/Shift/Super latches, navigation keys,
@@ -179,7 +180,8 @@ the Python version, so swapping binaries keeps your answer.
 | Tap | Left click (forgiving, like a real trackpad: slow/drifty taps count; drift compensation capped at 2 cursor px — small aiming adjustments always stick, no snap-back) |
 | Double-tap | Double click |
 | Tap, then hold + drag — or press, hold, drag | Drag: text selection, window move (drag windows are tight on purpose — second touch within 250ms near the tap, or a deliberate still hold — so a forgiving tap never becomes an accidental grab) |
-| Two-finger drag | Scroll, both axes (inertia on flick) |
+| Two-finger drag ↑ / ↓ | Scroll, both axes (inertia on flick) |
+| Two-finger swipe ← / → | Back / forward, like mouse side buttons (`BTN_SIDE` / `BTN_EXTRA`). Horizontal-dominant drags axis-lock to swipe instead of horizontal scroll; fires once per swipe |
 | Two-finger tap | Right click |
 | Three-finger tap | Middle click |
 | Three-finger swipe ← / → | Next / previous workspace (`Super+Tab` / `Super+Shift+Tab`) |

@@ -170,6 +170,8 @@ mod uinput {
     const BTN_LEFT: u16 = 0x110;
     const BTN_RIGHT: u16 = 0x111;
     const BTN_MIDDLE: u16 = 0x112;
+    const BTN_SIDE: u16 = 0x113; // mouse back button
+    const BTN_EXTRA: u16 = 0x114; // mouse forward button
 
     // ioctl numbers from linux/uinput.h
     const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
@@ -202,7 +204,7 @@ mod uinput {
                 ioctl(UI_SET_EVBIT, ev as libc::c_int)?;
             }
             // Every key we can emit, plus the mouse buttons.
-            let mut codes: Vec<u16> = vec![BTN_LEFT, BTN_RIGHT, BTN_MIDDLE];
+            let mut codes: Vec<u16> = vec![BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA];
             for name in KEY_NAMES {
                 if let Some(code) = key_code(name) {
                     if !codes.contains(&code) {
@@ -278,6 +280,8 @@ mod uinput {
         match button {
             "right" => BTN_RIGHT,
             "middle" => BTN_MIDDLE,
+            "back" | "side" => BTN_SIDE,
+            "forward" | "extra" => BTN_EXTRA,
             _ => BTN_LEFT,
         }
     }
@@ -369,7 +373,7 @@ mod uinput {
         }
 
         fn release_all(&mut self) {
-            for code in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE] {
+            for code in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA] {
                 self.emit(EV_KEY, code, 0);
             }
             for name in ["ctrl", "alt", "shift", "super"] {

@@ -52,7 +52,7 @@ pub const PAGE: &str = r##"<!doctype html>
 </nav>
 
 <section id="padTab" class="tab show">
-  <div id="pad">drag move · tap click · double-tap<br>tap-hold-drag select · two fingers scroll<br>two-finger tap right · three-finger tap mid<br>three-finger swipe workspaces</div>
+  <div id="pad">drag move · tap click · double-tap<br>tap-hold-drag select · two fingers scroll<br>two-finger swipe ←→ back/forward<br>two-finger tap right · three-finger tap mid<br>three-finger swipe workspaces</div>
   <div class="row">
     <button id="btnLeft">left</button><button id="btnMid">mid</button><button id="btnRight">right</button>
   </div>
@@ -345,6 +345,12 @@ let accX = 0, accY = 0;
 let lastTapEnd = 0, lastTapX = 0, lastTapY = 0, dragging = false, holdTimer = null;
 let scrollAccX = 0, scrollAccY = 0, scrollVelX = 0, scrollVelY = 0, lastScrollT = 0, scrollInertiaId = null;
 let threeStart = null, threeFired = false;
+// Two-finger horizontal swipe = mouse side buttons (back/forward).
+// Axis lock: once a two-finger drag is clearly horizontal it is a
+// swipe, not horizontal scroll; clearly vertical stays scroll
+// (both axes, as before). Swipe left = back, right = forward.
+const SWIPE_LOCK_PX = 18, SWIPE_FIRE_PX = 60;
+let twoDx = 0, twoDy = 0, twoMode = null, twoFired = false;
 
 function stopScrollInertia(){
   if (scrollInertiaId !== null) cancelAnimationFrame(scrollInertiaId);
@@ -392,6 +398,7 @@ pad.addEventListener("touchstart", e => {
     // Fresh gesture: reset per-gesture state (threeFired included —
     // leaving it set used to kill every later tap).
     maxFingers = 0; moved = 0; threeFired = false;
+    twoDx = twoDy = 0; twoMode = null; twoFired = false;
     startT = Date.now(); accX = accY = 0;
     postedDx = postedDy = 0; fingerDurations = []; lastAimT = 0;
   }
@@ -417,7 +424,7 @@ pad.addEventListener("touchstart", e => {
     }
   }
   if (touches.size === 2) { cancelHold(); endDrag(); }
-  if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); }
+  if (touches.size === 2) { scrollAccX = scrollAccY = scrollVelX = scrollVelY = 0; lastScrollT = performance.now(); twoDx = twoDy = 0; twoMode = null; twoFired = false; }
   if (touches.size === 3) {
     const pts = [...touches.values()];
     threeStart = {x:pts.reduce((a,p)=>a+p.x,0)/3, y:pts.reduce((a,p)=>a+p.y,0)/3};
@@ -456,8 +463,25 @@ pad.addEventListener("touchmove", e => {
       touches.set(t.identifier, {...prev, x:t.clientX, y:t.clientY});
     }
     if (!n) return;
+    twoDx += sumX / n; twoDy += sumY / n;
+    // Buffer scroll until the axis locks, so a swipe doesn't leak
+    // a horizontal scroll tick before it is recognised.
     scrollAccX += sign * (sumX / n) / 14 * S.sens;
     scrollAccY += sign * (sumY / n) / 14 * S.sens;
+    if (!twoMode && Math.hypot(twoDx, twoDy) >= SWIPE_LOCK_PX)
+      twoMode = Math.abs(twoDx) > Math.abs(twoDy) * 1.4 ? "swipe" : "scroll";
+    if (!twoMode) return;
+    if (twoMode === "swipe") {
+      scrollAccX = scrollAccY = 0;
+      // Horizontal-dominant: side-button swipe, no scroll. Fires
+      // once per swipe past the threshold; lift to re-arm.
+      if (!twoFired && Math.abs(twoDx) >= SWIPE_FIRE_PX) {
+        twoFired = true;
+        post({type:"click", button: twoDx < 0 ? "back" : "forward", count:1});
+        buzz();
+      }
+      return;
+    }
     const dx = Math.trunc(scrollAccX), dy = Math.trunc(scrollAccY);
     scrollAccX -= dx; scrollAccY -= dy;
     if (dx || dy) {
@@ -525,7 +549,7 @@ function endGesture(e){
       const t = e.changedTouches[0];
       lastTapEnd = Date.now(); lastTapX = t.clientX; lastTapY = t.clientY;
     } else lastTapEnd = 0;
-  } else if (maxFingers === 2 && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
+  } else if (maxFingers === 2 && !twoFired && Math.hypot(scrollVelX, scrollVelY) > 0.15) {
     startScrollInertia();
   }
   maxFingers = 0; threeStart = null; threeFired = false;
