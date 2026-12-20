@@ -149,6 +149,9 @@ pub const PAGE: &str = r##"<!doctype html>
     <button id="clipToPc">clipboard → PC</button>
     <button id="clipFromPc">PC → clipboard</button>
   </div>
+  <div class="row">
+    <button id="clipCopyPhone">copy box to phone clipboard</button>
+  </div>
 </section>
 
 <section id="setTab" class="tab">
@@ -584,13 +587,53 @@ $("clipToPc").onclick = async () => {
   post({type:"clipboard_set", text:value});
   showStatus("sent to PC clipboard — paste there"); buzz();
 };
+// Writing the phone clipboard from a plain-HTTP LAN page: the
+// async Clipboard API needs a secure context, so writeText is
+// usually absent or rejects here. The legacy path still works
+// under a user tap: select the text, execCommand("copy"). A
+// throwaway readonly textarea does the selecting so the real
+// box doesn't grab focus (and pop the keyboard); if even that
+// fails, select the box itself so a long-press copy is one step.
+async function copyTextToPhone(text){
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch(e) { /* fall through to the legacy path */ }
+  }
+  const tmp = document.createElement("textarea");
+  tmp.value = text;
+  tmp.setAttribute("readonly", "");
+  tmp.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(tmp);
+  tmp.select();
+  tmp.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch(e) {}
+  tmp.remove();
+  return ok;
+}
+async function copyBoxToPhone(){
+  if (!clip.value) { showStatus("box is empty — fetch from PC first"); return; }
+  if (await copyTextToPhone(clip.value)) {
+    showStatus("copied to phone clipboard — paste anywhere");
+  } else {
+    clip.focus(); clip.select();
+    clip.setSelectionRange(0, clip.value.length);
+    showStatus("browser blocked copy — text selected, long-press to copy");
+  }
+  buzz();
+}
+$("clipCopyPhone").onclick = copyBoxToPhone;
 $("clipFromPc").onclick = async () => {
   const r = await fetch("/api/clipboard?t=" + encodeURIComponent(token));
   const d = await r.json();
   clip.value = d.text ?? "";
-  try { await navigator.clipboard.writeText(clip.value);
-        showStatus("copied to phone clipboard"); }
-  catch(e) { showStatus("PC clipboard shown above — copy it manually"); }
+  if (!clip.value) { showStatus("PC clipboard is empty"); buzz(); return; }
+  // Best effort auto-copy (the fetch may have spent the tap's
+  // user activation); the button below is the reliable retry.
+  if (await copyTextToPhone(clip.value))
+    showStatus("copied to phone clipboard — paste anywhere");
+  else
+    showStatus("PC clipboard in the box — tap copy to phone");
   buzz();
 };
 

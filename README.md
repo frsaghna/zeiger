@@ -210,7 +210,8 @@ the Python version, so swapping binaries keeps your answer.
 | Input bar (always visible) | Tap to spawn the phone keyboard; typing streams to the PC live, Enter is a raw Enter key |
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
-| `PC → clipboard` | Pull PC clipboard to the phone |
+| `PC → clipboard` | Pull PC clipboard into the box (auto-copies to the phone when the browser allows) |
+| `copy box to phone clipboard` | Write the box to the phone clipboard — legacy select-and-copy fallback for plain-HTTP pages, where the async Clipboard API is blocked |
 | SET tab | Sensitivity, scrolling, three-finger desktop preset, haptics, theme, wake lock |
 | Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content — works from the clipboard box too, tap there still edits) |
 
