@@ -251,7 +251,7 @@ function setTransport(t){
 function connectWs(){
   let sock;
   try {
-    sock = ws = new WebSocket("ws://" + location.host + "/api/ws?t=" + encodeURIComponent(token));
+    sock = ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws?t=" + encodeURIComponent(token));
   } catch(e) { scheduleWsRetry(); return; }
   sock.onopen = () => { wsRetryMs = 500; setTransport("ws"); };
   sock.onmessage = e => {
@@ -622,10 +622,12 @@ $("clipToPc").onclick = async () => {
   post({type:"clipboard_set", text:value});
   showStatus("sent to PC clipboard — paste there"); buzz();
 };
-// Writing the phone clipboard from a plain-HTTP LAN page: the
-// async Clipboard API needs a secure context, so writeText is
-// usually absent or rejects here. The legacy path still works
-// under a user tap: select the text, execCommand("copy"). A
+// Writing the phone clipboard: HTTPS makes this a secure
+// context, so the async Clipboard API is the primary path now
+// (the browser may still ask permission once). The legacy path
+// stays as fallback -- plain-HTTP mode (--insecure-http) has no
+// secure context, and some browsers reject writeText anyway:
+// select the text, execCommand("copy") under the user tap. A
 // throwaway readonly textarea does the selecting so the real
 // box doesn't grab focus (and pop the keyboard); if even that
 // fails, select the box itself so a long-press copy is one step.

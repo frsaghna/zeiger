@@ -18,7 +18,7 @@ right-click, type text, and push/pull the clipboard between phone and PC.
 
 ```
 $ zeiger
-zeiger 0.9.2 — scan with your phone (same Wi-Fi):
+zeiger 0.10.0 — scan with your phone (same Wi-Fi):
 
   █▀▀▀▀▀█ ▄▀ ▄█▀▄ █▀▀▀▀▀█
   █ ███ █ ▀▄█▀▄▀  █ ███ █
@@ -31,7 +31,11 @@ zeiger 0.9.2 — scan with your phone (same Wi-Fi):
   █ ▀▀▀ █ ▄▀█▄▀ █▄▀▄█▀▄▀
   ▀▀▀▀▀▀▀ ▀ ▀  ▀ ▀▀▀▀▀▀▀
 
-  http://192.168.1.18:53320/?t=…
+  https://192.168.1.18:53320/?t=…
+
+phone will warn about the self-signed certificate once per device:
+tap Advanced -> Proceed. Same cert every run after that.
+
 running in background (pid 12345). `zeiger stop` to stop, log: ~/.local/state/zeiger/zeiger.log
 ```
 
@@ -49,12 +53,13 @@ zeiger is the opposite bet:
   It backgrounds itself; your terminal is yours again.
 - **Nothing to install on the phone.** The phone side is a web page the
   server serves. Scan, control, close the tab.
-- **One static binary.** Rust, ~600 KB, no runtime, no Python, no
+- **One static binary.** Rust, ~1.9 MB, no runtime, no Python, no
   `qrencode`. Download one file, run it. (It started life as a single
   Python stdlib file — that version lives on in
   [`python/zeiger.py`](python/zeiger.py) as the reference implementation.)
-- **Honest security.** A random pairing token per run, LAN only, and a
-  firewall prompt that asks once instead of failing silently.
+- **Honest security.** HTTPS with a persistent self-signed cert, a
+  random pairing token per run, LAN only, and a firewall prompt that
+  asks once instead of failing silently.
 
 Tray GUIs suck.
 
@@ -87,6 +92,10 @@ Tray GUIs suck.
 - **QR pairing** — random per-run token encoded in the QR; every route
   requires it. The QR is rendered by the binary itself, true
   black-on-white in any terminal theme.
+- **HTTPS by default** — self-signed certificate generated once per
+  machine and stored, so the phone's certificate warning is a
+  once-per-device tap, not a per-run ritual. Token, keystrokes and
+  clipboard ride TLS 1.2/1.3 (WSS for the socket).
 - **Background daemon** — starts, prints the QR, gets out of the way.
   `stop` / `status` to manage it.
 - **Firewall first-run prompt** — detects ufw/firewalld, asks once,
@@ -148,7 +157,7 @@ zeiger
 
 ### Build from source
 
-Requirements: Rust 1.70+ (`cargo`). Per platform (see
+Requirements: Rust 1.71+ (`cargo`). Per platform (see
 [Platform support](#platform-support)): Linux wants write access to
 `/dev/uinput` (usually: be in the `input` group) and optionally
 `wl-copy`/`wl-paste` (Wayland) or `xclip`/`xsel` (X11) for clipboard;
@@ -163,10 +172,13 @@ cargo build --release
 ln -s "$PWD/target/release/zeiger" ~/.local/bin/zeiger
 ```
 
-Dependencies are kept near-zero on purpose: the `qrcode` crate, and
-`libc` on Unix. HTTP, WebSocket, JSON, daemonizing, uinput ioctls and
-token generation are std/hand-rolled — including SHA-1 + base64 for
-the WebSocket handshake, which is ~100 lines and not worth a crate.
+Dependencies are kept near-zero on purpose: the `qrcode` crate,
+`libc` on Unix, and — the deliberate exception — `rustls` (ring
+provider, no OpenSSL system dependency) + `rcgen` for TLS and the
+self-signed certificate, because TLS must never be hand-rolled.
+HTTP, WebSocket, JSON, daemonizing, uinput ioctls and token
+generation are std/hand-rolled — including SHA-1 + base64 for the
+WebSocket handshake, which is ~100 lines and not worth a crate.
 
 ### Python reference version
 
@@ -195,6 +207,7 @@ terminal QR (the Rust binary renders its own). New work happens in Rust.
 | `zeiger start --no-qr` | Print only the URL, no QR |
 | `zeiger start --no-firewall-prompt` | Never prompt about the firewall |
 | `zeiger start --token <token>` | Fixed pairing token instead of random (visible in process lists; random preferred) |
+| `zeiger start --insecure-http` | Plain HTTP instead of HTTPS (debugging / ancient browsers; token + keystrokes in cleartext) |
 
 Bare flags work too (`zeiger --port 53321`), as do `--port=53321` and
 unambiguous prefixes (`--fore` for `--foreground`).
@@ -203,7 +216,11 @@ Environment: `ZEIGER_NO_FIREWALL_PROMPT=1` also skips the firewall prompt.
 
 State lives in `~/.local/state/zeiger/` (pid, log) and
 `~/.config/zeiger/state.json` (remembered firewall answer) — shared with
-the Python version, so swapping binaries keeps your answer.
+the Python version, so swapping binaries keeps your answer. The TLS
+certificate lives in `~/.config/zeiger/tls/` on Linux,
+`~/Library/Application Support/zeiger/tls/` on macOS, and
+`%APPDATA%\zeiger\tls\` on Windows; delete that folder to force a fresh
+cert (the phone will warn once more).
 
 ### Phone gestures
 
@@ -225,7 +242,7 @@ the Python version, so swapping binaries keeps your answer.
 | MEDIA tab | Play/pause, tracks, volume |
 | `clipboard → PC` | Send phone clipboard (or pasted text) to PC |
 | `PC → clipboard` | Pull PC clipboard into the box (auto-copies to the phone when the browser allows) |
-| `copy box to phone clipboard` | Write the box to the phone clipboard — legacy select-and-copy fallback for plain-HTTP pages, where the async Clipboard API is blocked |
+| `copy box to phone clipboard` | Write the box to the phone clipboard — async Clipboard API under HTTPS, legacy select-and-copy fallback where the browser blocks it |
 | SET tab | Sensitivity, natural scrolling (vertical + independent horizontal toggle), scroll inertia, three-finger desktop preset, haptics, theme, wake lock |
 | Swipe ← / → on tab content | Previous / next tab (clamps at both ends, no wrap; axis-locked, so vertical drags still scroll the content — works from the clipboard box too, tap there still edits) |
 
@@ -262,8 +279,9 @@ not a promise:
   (virtual mouse+keyboard)      (Wayland clipboard)
 ```
 
-- **Server**: hand-rolled HTTP/1.1 + WebSocket (RFC 6455) on
-  `std::net::TcpListener`, thread per connection, keep-alive. Routes:
+- **Server**: hand-rolled HTTP/1.1 + WebSocket (RFC 6455) over
+  rustls TLS on `std::net::TcpListener`, thread per connection,
+  keep-alive. Routes:
   `GET /` (phone page), `GET /api/ping`, `GET /api/clipboard`,
   `POST /api/event` (batched events), `GET /api/ws` (WebSocket upgrade,
   token checked first).
@@ -286,9 +304,10 @@ not a promise:
   typing, NX system-defined media keys). Super is Command and Alt is
   Option there.
 - **Clipboard**: `wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on X11,
-  `pbcopy`/`pbpaste` on macOS. Browsers block clipboard *reads* on
-  plain-HTTP pages, so "clipboard → PC" may ask you to paste into the box
-  first. That is a browser rule, not a zeiger bug; HTTPS would fix it.
+  `pbcopy`/`pbpaste` on macOS. HTTPS makes the phone page a secure
+  context, so the async Clipboard API works both ways (the browser may
+  still ask permission once); the legacy select-and-copy path remains
+  as fallback, and is the only path in `--insecure-http` mode.
 - **Phone UI**: one self-contained page (dark OLED or light). Trackpad
   on top; below it, tabs (mouse / keys / media / clipboard / settings)
   sized to fit the mouse tab exactly, with a chat-style input bar pinned
@@ -302,13 +321,24 @@ mouse + keyboard control of your PC. Treat the QR like a key.
 
 - **Per-run token.** Every start generates a random pairing token
   (OS randomness: `/dev/urandom`, `BCryptGenRandom` on Windows); the QR
-  encodes `http://<lan-ip>:53320/?t=<token>`. Every route requires the
+  encodes `https://<lan-ip>:53320/?t=<token>`. Every route requires the
   token, compared in constant time. Stop zeiger and the token is dead.
 - **LAN only.** The server binds to your local network. Use it on trusted
   Wi-Fi only. **Never port-forward it to the internet.**
-- **No TLS yet.** The token and your keystrokes travel in cleartext on
-  your local network. Anyone sniffing your Wi-Fi can read them. This is
-  the biggest known gap — TLS pinned by the QR code is on the roadmap.
+- **TLS, self-signed.** Token, keystrokes and clipboard travel over
+  HTTPS/WSS (TLS 1.2/1.3, rustls). The certificate is self-signed and
+  generated once per machine — your phone warns once per device
+  (Advanced → Proceed) and remembers it, because the same cert is
+  reused every run. It covers your LAN IP, hostname and localhost, and
+  regenerates automatically if your LAN IP changes or expiry nears
+  (the phone warns once more then). It is an end-entity server cert,
+  not a CA, so even a leaked key can't mint certs for other sites.
+  Honest limit: a self-signed cert encrypts against passive sniffing;
+  it does not authenticate the server to a first-time phone the way a
+  public CA would — the per-run token in the QR is still the pairing
+  secret, so scan the QR off your own terminal, not someone else's.
+  Plain HTTP exists only behind the explicit `--insecure-http` flag,
+  and zeiger refuses to fall back to it silently if cert setup fails.
 - **Firewall consent.** zeiger never opens a firewall port silently. On
   first run it detects an active firewall, asks once in your terminal,
   and remembers your answer either way (see below).
@@ -388,14 +418,14 @@ keyboards, so the stop button is a no-op there.
 
 [AirPad](https://github.com/frsaghna/airpad) is zeiger's predecessor: a
 full Flutter app on both sides, with discovery, pairing screens, a
-desktop GUI, TLS and persistent device identity. It works out of the box
+desktop GUI and persistent device identity. It works out of the box
 on Windows and is the right choice if you want an app.
 
 zeiger copies AirPad's *controls* — gestures, sticky modifiers,
 shortcuts, F-keys, media keys, text streaming, settings — into a web
 page, and strips everything else to a skeleton: one binary, one
 command, one QR scan, nothing installed on the phone, no tray icon.
-What it gives up (for now): TLS, auto-discovery, trusted-device
+What it gives up (for now): auto-discovery, trusted-device
 identity, native phone app. What it gains:
 starting it takes one word, and the whole server is a few thousand
 lines you can read in one sitting.
@@ -413,13 +443,17 @@ which some apps ignore, and layout-independent unicode events on
 Windows/macOS), clipboard both ways, phone settings, firewall
 first-run prompt. Input injection on all three desktop platforms.
 
-Stubbed or missing: TLS, auto-discovery, autostart on boot, native
+Stubbed or missing: auto-discovery, autostart on boot, native
 phone app, non-US keyboard layouts (key combos; typed text is
 layout-independent on Windows/macOS).
 
 ## Roadmap
 
-1. TLS with a self-signed cert pinned by the QR code.
+1. ~~TLS with a self-signed cert.~~ Landed in 0.10.0: persistent
+   per-machine cert, HTTPS/WSS by default, `--insecure-http` escape
+   hatch. (Cert pinning via the QR is not possible in a browser page;
+   the stored cert + once-per-device warning is the browser-shaped
+   version of the same idea.)
 2. ~~macOS (`CoreGraphics`) injection backend.~~ Landed in 0.9.0
    (Windows `SendInput` in 0.8.0), Homebrew tap included.
 3. Autostart (`systemd --user` unit / Windows startup) + remaining
@@ -434,9 +468,10 @@ layout-independent on Windows/macOS).
 
 ## Contributing
 
-Issues and PRs welcome. Keep it minimal: near-zero dependencies, no tray
-GUI, no account, no cloud. If a feature needs a heavy dependency, it
-probably doesn't belong here yet. `python/zeiger.py` is the frozen
+Issues and PRs welcome. Keep it minimal: near-zero dependencies (TLS
+being the one deliberate exception), no tray GUI, no account, no
+cloud. If a feature needs a heavy dependency, it probably doesn't
+belong here yet. `python/zeiger.py` is the frozen
 reference implementation — fixes go in the Rust code.
 
 ## License

@@ -1,17 +1,23 @@
 [package]
 name = "zeiger"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.71"
 license = "MIT"
 description = "Terminal-first phone trackpad/keyboard/clipboard. One command, QR in terminal, no tray GUI."
 repository = "https://github.com/frsaghna/zeiger"
 
-# Minimal on purpose: QR encoding is the one thing not worth hand-rolling.
-# HTTP, WebSocket, JSON, daemonizing, uinput and token generation
-# are std/hand-rolled (SHA-1+base64 for the WS handshake included).
+# Minimal on purpose. QR encoding is not worth hand-rolling, and
+# TLS must never be hand-rolled: rustls (ring provider -- no
+# OpenSSL system dependency, no aws-lc cmake/nasm build) serves
+# HTTPS/WSS, rcgen generates the persistent self-signed cert.
+# Both share the ring crypto crate. HTTP, WebSocket, JSON,
+# daemonizing, uinput and token generation stay std/hand-rolled
+# (SHA-1+base64 for the WS handshake included).
 [dependencies]
 qrcode = { version = "0.14", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

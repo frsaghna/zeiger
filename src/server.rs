@@ -1,4 +1,6 @@
-//! HTTP server on std TcpListener, thread per connection, keep-alive.
+//! HTTPS server (rustls) on std TcpListener, thread per
+//! connection, keep-alive. Plain HTTP only behind the explicit
+//! --insecure-http flag; the default is TLS or nothing.
 //! Same routes and JSON shapes as the Python version:
 //!   GET  /              phone control page
 //!   GET  /api/ping      {"ok": true, "version": ..., "backend": ...}
@@ -27,18 +29,80 @@ pub struct Server {
     backend: Mutex<Box<dyn InputBackend>>,
 }
 
+/// One connection stream, plain or TLS, shareable between the
+/// buffered reader and the WebSocket writer. The lock is per
+/// read/write call; a connection is handled by one thread, so a
+/// blocking read never starves a writer on another thread (the
+/// WS ack/pong writes happen on the same thread, after the read
+/// that produced the message returns).
+pub struct SharedStream {
+    inner: Arc<Mutex<Box<dyn ReadWrite + Send>>>,
+    sock: TcpStream,
+}
+
+impl Clone for SharedStream {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            // try_clone of a live socket only fails on fd
+            // exhaustion; the connection is unusable then anyway.
+            sock: self.sock.try_clone().expect("clone connection socket"),
+        }
+    }
+}
+
+trait ReadWrite: Read + Write {}
+impl ReadWrite for TcpStream {}
+impl ReadWrite for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {}
+
+impl SharedStream {
+    fn plain(stream: TcpStream) -> io::Result<Self> {
+        Ok(Self { sock: stream.try_clone()?, inner: Arc::new(Mutex::new(Box::new(stream))) })
+    }
+    fn tls(stream: TcpStream, config: Arc<rustls::ServerConfig>) -> io::Result<Self> {
+        let conn = rustls::ServerConnection::new(config)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        Ok(Self {
+            sock: stream.try_clone()?,
+            inner: Arc::new(Mutex::new(Box::new(rustls::StreamOwned::new(conn, stream)))),
+        })
+    }
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.sock.set_read_timeout(timeout)
+    }
+}
+
+impl Read for SharedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.lock().unwrap().read(buf)
+    }
+}
+
+impl Write for SharedStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.lock().unwrap().write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.lock().unwrap().flush()
+    }
+}
+
 /// Bind, announce, run `on_bound` (the daemon writes its pidfile there,
 /// so a failed bind never leaves a stale pid), then serve forever.
 pub fn serve(
     host: &str,
     port: u16,
     token: String,
+    tls_config: Option<Arc<rustls::ServerConfig>>,
     on_bound: impl FnOnce(),
 ) -> io::Result<()> {
     let backend = make_backend();
     let backend_name = backend.name();
     let listener = TcpListener::bind((host, port))?;
-    eprintln!("[zeiger] listening on {host}:{port} backend={backend_name}");
+    eprintln!(
+        "[zeiger] listening on {}://{host}:{port} backend={backend_name}",
+        if tls_config.is_some() { "https" } else { "http (INSECURE)" }
+    );
     on_bound();
     let server = Arc::new(Server {
         token,
@@ -68,9 +132,10 @@ pub fn serve(
                 }
                 let guard = ConnectionGuard(Arc::clone(&connections));
                 let server = Arc::clone(&server);
+                let tls_config = tls_config.clone();
                 std::thread::spawn(move || {
                     let _guard = guard;
-                    handle_connection(stream, &server);
+                    handle_connection(stream, &server, tls_config);
                 });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
@@ -96,7 +161,7 @@ impl Request {
     }
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
+fn read_request(reader: &mut BufReader<SharedStream>) -> Option<Request> {
     let mut line = String::new();
     // Tolerate a stray blank line before the request line (RFC 9112).
     loop {
@@ -137,7 +202,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
         .map(|v| v.eq_ignore_ascii_case("100-continue"))
         .unwrap_or(false)
     {
-        let mut stream = reader.get_ref();
+        let stream = reader.get_mut();
         let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = stream.flush();
     }
@@ -186,12 +251,25 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     Some(Request { body, ..request })
 }
 
-fn handle_connection(stream: TcpStream, server: &Server) {
+fn handle_connection(
+    stream: TcpStream,
+    server: &Server,
+    tls_config: Option<Arc<rustls::ServerConfig>>,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = stream.set_nodelay(true);
-    let Ok(write_half) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(stream);
-    let mut writer = write_half;
+    // TLS handshake is lazy: it runs on first read/write inside
+    // read_request. A plain-HTTP client to the HTTPS port fails
+    // that read and the connection just closes -- no redirect,
+    // because the token would already have leaked in cleartext
+    // by the time we could read the request line to redirect it.
+    let shared = match tls_config {
+        Some(config) => SharedStream::tls(stream, config),
+        None => SharedStream::plain(stream),
+    };
+    let Ok(shared) = shared else { return };
+    let mut writer = shared.clone();
+    let mut reader = BufReader::new(shared);
     while let Some(request) = read_request(&mut reader) {
         if is_ws_upgrade(&request) {
             handle_ws(&mut reader, &mut writer, server, &request);
@@ -258,12 +336,12 @@ fn given_token(request: &Request) -> String {
 }
 
 fn handle_ws(
-    reader: &mut BufReader<TcpStream>,
-    writer: &mut TcpStream,
+    reader: &mut BufReader<SharedStream>,
+    writer: &mut SharedStream,
     server: &Server,
     request: &Request,
 ) {
-    let reject = |writer: &mut TcpStream, code: u16, message: &str| {
+    let reject = |writer: &mut SharedStream, code: u16, message: &str| {
         let (_, _, body) = error_json(code, message);
         let head = format!(
             "HTTP/1.1 {code} Error\r\nContent-Type: application/json\r\n\
@@ -298,9 +376,7 @@ fn handle_ws(
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(90)));
-    let Ok(shared) = writer.try_clone().map(Mutex::new).map(Arc::new) else {
-        return;
-    };
+    let shared = Arc::new(Mutex::new(writer.clone()));
     while let Some(message) = ws::read_message(reader, &shared) {
         match message {
             ws::Message::Text(payload) => {

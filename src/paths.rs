@@ -46,3 +46,30 @@ pub fn log_file() -> PathBuf {
 pub fn firewall_state_file() -> PathBuf {
     config_dir().join("state.json")
 }
+
+/// Where the persistent self-signed TLS cert lives, per OS
+/// convention: %APPDATA%\zeiger\tls on Windows,
+/// ~/Library/Application Support/zeiger/tls on macOS,
+/// ~/.config/zeiger/tls elsewhere (XDG_CONFIG_HOME honored).
+/// ZEIGER_TLS_DIR overrides (tests, throwaway instances).
+pub fn tls_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("ZEIGER_TLS_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(appdata).join("zeiger").join("tls");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("zeiger")
+            .join("tls");
+    }
+    #[allow(unreachable_code)]
+    config_dir().join("tls")
+}

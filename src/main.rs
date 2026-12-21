@@ -19,6 +19,7 @@ mod page;
 mod paths;
 mod qr;
 mod server;
+mod tls;
 mod ws;
 
 use std::env;
@@ -50,6 +51,9 @@ start options:
   --no-qr               print only the URL, no QR
   --no-firewall-prompt  never ask about opening the firewall port
                         (also: ZEIGER_NO_FIREWALL_PROMPT=1)
+  --insecure-http       serve plain HTTP instead of HTTPS
+                        (debugging / ancient browsers only;
+                        token + keystrokes in cleartext)
 
   --version             print version
   -h, --help            print this help
@@ -63,6 +67,7 @@ struct StartArgs {
     foreground: bool,
     no_qr: bool,
     no_firewall_prompt: bool,
+    insecure_http: bool,
 }
 
 impl Default for StartArgs {
@@ -74,6 +79,7 @@ impl Default for StartArgs {
             foreground: false,
             no_qr: false,
             no_firewall_prompt: false,
+            insecure_http: false,
         }
     }
 }
@@ -123,6 +129,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
         "--foreground",
         "--no-qr",
         "--no-firewall-prompt",
+        "--insecure-http",
         "--help",
     ];
     let mut args = StartArgs::default();
@@ -175,6 +182,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
             "--foreground" => args.foreground = true,
             "--no-qr" => args.no_qr = true,
             "--no-firewall-prompt" => args.no_firewall_prompt = true,
+            "--insecure-http" => args.insecure_http = true,
             _ => unreachable!(),
         }
         i += 1;
@@ -182,7 +190,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
     Ok(args)
 }
 
-fn lan_ip() -> String {
+pub(crate) fn lan_ip() -> String {
     // No packet is sent; connecting a UDP socket picks the LAN interface.
     let result = (|| -> std::io::Result<String> {
         let sock = UdpSocket::bind("0.0.0.0:0")?;
@@ -302,8 +310,13 @@ fn write_pid_file() {
     let _ = fs::write(paths::pid_file(), std::process::id().to_string());
 }
 
-fn serve_and_cleanup(args: &StartArgs, token: String, write_pid: bool) -> i32 {
-    let result = server::serve(&args.host, args.port, token, || {
+fn serve_and_cleanup(
+    args: &StartArgs,
+    token: String,
+    tls_config: Option<std::sync::Arc<rustls::ServerConfig>>,
+    write_pid: bool,
+) -> i32 {
+    let result = server::serve(&args.host, args.port, token, tls_config, || {
         if write_pid {
             write_pid_file();
         }
@@ -350,10 +363,27 @@ fn cmd_start(args: StartArgs) -> i32 {
             }
         },
     };
+    // HTTPS by default; the cert is loaded/generated here in the
+    // parent so a failure is reported in the terminal, not buried
+    // in the daemon log. The daemon child re-runs this and finds
+    // the stored cert.
+    let tls_config = if args.insecure_http {
+        None
+    } else {
+        match tls::ensure_config(&args.host) {
+            Ok(config) => Some(config),
+            Err(exc) => {
+                eprintln!("[zeiger] could not set up TLS certificate: {exc}");
+                eprintln!("[zeiger] refusing to fall back to plain HTTP silently;                            fix the cert dir or pass --insecure-http explicitly");
+                return 1;
+            }
+        }
+    };
     if daemon_child {
-        return serve_and_cleanup(&args, token, true);
+        return serve_and_cleanup(&args, token, tls_config, true);
     }
-    let url = format!("http://{}:{}/?t={token}", lan_ip(), args.port);
+    let scheme = if args.insecure_http { "http" } else { "https" };
+    let url = format!("{scheme}://{}:{}/?t={token}", lan_ip(), args.port);
     println!("zeiger {VERSION} — scan with your phone (same Wi-Fi):\n");
     if !args.no_qr {
         match qr::render(&url) {
@@ -362,10 +392,16 @@ fn cmd_start(args: StartArgs) -> i32 {
         }
     }
     println!("\n  {url}\n");
+    if args.insecure_http {
+        println!("WARNING: plain HTTP -- token and keystrokes in cleartext on your LAN.\n");
+    } else {
+        println!("phone will warn about the self-signed certificate once per device:");
+        println!("tap Advanced -> Proceed. Same cert every run after that.\n");
+    }
     let _ = std::io::stdout().flush();
     if args.foreground {
         println!("foreground mode — Ctrl+C to stop");
-        return serve_and_cleanup(&args, token, false);
+        return serve_and_cleanup(&args, token, tls_config, false);
     }
     daemonize(&args, token)
 }
@@ -409,7 +445,11 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
         &args.host,
         "--port",
         &args.port.to_string(),
-    ])
+    ]);
+    if args.insecure_http {
+        cmd.arg("--insecure-http");
+    }
+    cmd
     .env("ZEIGER_DAEMON_CHILD", "1")
     .env("ZEIGER_DAEMON_TOKEN", &token)
     .stdin(Stdio::null())
@@ -488,17 +528,21 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
             return 1;
         }
     };
-    let child = Command::new(exe)
-        .args([
-            "start",
-            "--foreground",
-            "--no-qr",
-            "--no-firewall-prompt",
-            "--host",
-            &args.host,
-            "--port",
-            &args.port.to_string(),
-        ])
+    let mut command = Command::new(exe);
+    command.args([
+        "start",
+        "--foreground",
+        "--no-qr",
+        "--no-firewall-prompt",
+        "--host",
+        &args.host,
+        "--port",
+        &args.port.to_string(),
+    ]);
+    if args.insecure_http {
+        command.arg("--insecure-http");
+    }
+    let child = command
         .env("ZEIGER_DAEMON_CHILD", "1")
         .env("ZEIGER_DAEMON_TOKEN", &token)
         .stdin(Stdio::null())
@@ -535,7 +579,18 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
 #[cfg(not(any(unix, windows)))]
 fn daemonize(args: &StartArgs, token: String) -> i32 {
     println!("background mode unsupported here; running in foreground");
-    serve_and_cleanup(args, token, false)
+    let tls_config = if args.insecure_http {
+        None
+    } else {
+        match tls::ensure_config(&args.host) {
+            Ok(config) => Some(config),
+            Err(exc) => {
+                eprintln!("[zeiger] could not set up TLS certificate: {exc}");
+                return 1;
+            }
+        }
+    };
+    serve_and_cleanup(args, token, tls_config, false)
 }
 
 fn cmd_stop() -> i32 {

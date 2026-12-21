@@ -13,7 +13,6 @@
 //! extensions (permessage-deflate not offered, so none used).
 
 use std::io::{self, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::sync::Mutex;
 
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -37,9 +36,9 @@ pub fn accept_key(client_key: &str) -> String {
 /// fragments along the way. `None` = connection dead / protocol
 /// error; caller just drops it (the page reconnects or falls
 /// back to HTTP).
-pub fn read_message(
-    reader: &mut BufReader<TcpStream>,
-    writer: &Mutex<TcpStream>,
+pub fn read_message<S: Read + Write>(
+    reader: &mut BufReader<S>,
+    writer: &Mutex<S>,
 ) -> Option<Message> {
     let mut assembled: Vec<u8> = Vec::new();
     let mut assembling = false;
@@ -85,7 +84,7 @@ pub fn read_message(
     }
 }
 
-fn read_frame(reader: &mut BufReader<TcpStream>) -> Option<(bool, u8, Vec<u8>)> {
+fn read_frame<S: Read>(reader: &mut BufReader<S>) -> Option<(bool, u8, Vec<u8>)> {
     let mut head = [0u8; 2];
     reader.read_exact(&mut head).ok()?;
     let fin = head[0] & 0x80 != 0;
@@ -125,13 +124,13 @@ fn read_frame(reader: &mut BufReader<TcpStream>) -> Option<(bool, u8, Vec<u8>)> 
 }
 
 /// Server frames are never masked.
-pub fn write_text(writer: &Mutex<TcpStream>, text: &str) -> io::Result<()> {
+pub fn write_text<S: Write>(writer: &Mutex<S>, text: &str) -> io::Result<()> {
     write_frame(writer, 0x1, text.as_bytes())
 }
 
 /// One lock per frame: acks and pongs share the socket and must
 /// never interleave mid-frame.
-fn write_frame(writer: &Mutex<TcpStream>, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn write_frame<S: Write>(writer: &Mutex<S>, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut head = Vec::with_capacity(10);
     head.push(0x80 | opcode);
     match payload.len() {

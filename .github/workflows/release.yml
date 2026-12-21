@@ -42,6 +42,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # ring (rustls crypto provider) assembles with NASM on
+      # Windows MSVC; make sure it is there.
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+
       - run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Rename binary to asset name
