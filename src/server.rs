@@ -18,6 +18,7 @@ use crate::page::PAGE;
 use crate::ws;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,11 +44,34 @@ pub fn serve(
         token,
         backend: Mutex::new(backend),
     });
+    // Thread per connection, but capped: the token check happens
+    // after the request is read, so an uncapped accept loop lets
+    // anything on the LAN spawn threads until the read timeouts
+    // reap them. 64 is far above real use (one phone, a keep-alive
+    // connection or two) and far below thread exhaustion.
+    const MAX_CONNECTIONS: usize = 64;
+    let connections = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    connections.fetch_sub(1, Ordering::SeqCst);
+                    continue; // over cap: drop the stream, spawn nothing
+                }
+                // RAII: the count drops when the connection thread
+                // ends, however it ends (close, error, panic).
+                struct ConnectionGuard(Arc<AtomicUsize>);
+                impl Drop for ConnectionGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let guard = ConnectionGuard(Arc::clone(&connections));
                 let server = Arc::clone(&server);
-                std::thread::spawn(move || handle_connection(stream, &server));
+                std::thread::spawn(move || {
+                    let _guard = guard;
+                    handle_connection(stream, &server);
+                });
             }
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
@@ -304,9 +328,9 @@ fn error_json(code: u16, message: &str) -> (u16, &'static str, Vec<u8>) {
 /// Constant-time comparison, like hmac.compare_digest in the original.
 fn token_matches(given: &str, expected: &str) -> bool {
     let (a, b) = (given.as_bytes(), expected.as_bytes());
-    let mut diff = (a.len() ^ b.len()) as u8;
+    let mut diff = a.len() ^ b.len();
     for i in 0..a.len().max(b.len()) {
-        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+        diff |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as usize;
     }
     diff == 0
 }

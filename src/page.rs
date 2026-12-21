@@ -11,7 +11,7 @@
 
 pub const PAGE: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,interactive-widget=resizes-content">
 <title>zeiger</title>
 <style>
   /* Layout (Kaf's spec): trackpad on top, always; below it,
@@ -171,7 +171,10 @@ pub const PAGE: &str = r##"<!doctype html>
 
 <div id="status"></div>
 <div id="inputBar">
-  <input id="text" placeholder="type to PC…" autocomplete="off" enterkeyhint="enter">
+  <!-- autocapitalize/autocorrect/spellcheck off: text streams to the PC
+       as typed, so a keyboard rewrite of already-sent text would churn
+       backspace-and-retype on the PC and can corrupt a terminal command -->
+  <input id="text" placeholder="type to PC…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="enter">
   <button id="sendEnter" aria-label="enter">↵</button>
 </div>
 </div>
@@ -542,32 +545,39 @@ function streamClear() { text.value = SENTINEL; lastStream = ""; }
 // field and the OS virtual keyboard opens. No button, no
 // auto-spawn heuristic -- same on every platform.
 streamSeed();
+// Diff lastStream -> v and forward it: backspaces for the changed
+// tail, then the new tail as typed text. Counted in code points
+// (Array.from), NOT UTF-16 units: .length counts an emoji as 2, so
+// deleting one used to send two backspaces and eat the character
+// before it on the PC, and the prefix scan could split a surrogate
+// pair. Code points, not grapheme clusters, because a PC terminal
+// backspace deletes one code point -- a ZWJ sequence deleted whole
+// on the phone needs that many backspaces to fully clear.
+function streamDiff(v) {
+  const next = Array.from(v), prev = Array.from(lastStream);
+  let i = 0;
+  while (i < Math.min(next.length, prev.length) && next[i] === prev[i]) i++;
+  for (let n = prev.length - i; n > 0; n--) post({type:"key", key:"backspace"});
+  if (i < next.length) post({type:"type", text:next.slice(i).join("")});
+  lastStream = v;
+}
 text.addEventListener("input", () => {
   if (!text.value.startsWith(SENTINEL)) {
     // Sentinel eaten: backspace at the very start (field looked
     // empty), or select-all-delete. Forward the deletion(s).
     const v = text.value;
     if (v === "" || v === lastStream) {
-      const n = v === "" ? Math.max(1, lastStream.length) : 1;
+      const n = v === "" ? Math.max(1, Array.from(lastStream).length) : 1;
       for (let k = 0; k < n; k++) post({type:"key", key:"backspace"});
       text.value = SENTINEL + (v === "" ? "" : v);
       lastStream = v === "" ? "" : v;
     } else {  // paste/autocorrect replaced the whole field
       text.value = SENTINEL + v;
-      let i = 0;
-      while (i < Math.min(v.length, lastStream.length) && v[i] === lastStream[i]) i++;
-      for (let n = lastStream.length - i; n > 0; n--) post({type:"key", key:"backspace"});
-      if (v.length > i) post({type:"type", text:v.slice(i)});
-      lastStream = v;
+      streamDiff(v);
     }
     return;
   }
-  const v = streamValue();
-  let i = 0;
-  while (i < Math.min(v.length, lastStream.length) && v[i] === lastStream[i]) i++;
-  for (let n = lastStream.length - i; n > 0; n--) post({type:"key", key:"backspace"});
-  if (v.length > i) post({type:"type", text:v.slice(i)});
-  lastStream = v;
+  streamDiff(streamValue());
 });
 text.addEventListener("beforeinput", e => {
   if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") {
@@ -783,6 +793,10 @@ function beginDrag(){
 
 pad.addEventListener("touchstart", e => {
   e.preventDefault();
+  // Touching the pad means done typing. The back gesture hides the
+  // keyboard without blurring #text (Kaf's bug), so the field stays
+  // focused and the next pad touch pops the keyboard back up.
+  if (document.activeElement === text) text.blur();
   stopScrollInertia();
   if (touches.size === 0) {
     // Fresh gesture: reset per-gesture state (threeFired included —

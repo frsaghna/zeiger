@@ -44,7 +44,8 @@ commands:
 start options:
   --port <port>         port to listen on (default 53320)
   --host <addr>         bind address (default 0.0.0.0, LAN)
-  --token <token>       pairing token (default: random per run)
+  --token <token>       pairing token (default: random per run;
+                        visible in process lists, random preferred)
   --foreground          do not background; Ctrl+C to stop
   --no-qr               print only the URL, no QR
   --no-firewall-prompt  never ask about opening the firewall port
@@ -192,10 +193,12 @@ fn lan_ip() -> String {
 }
 
 /// 16 random bytes, base64url without padding — same shape as Python's
-/// secrets.token_urlsafe(16).
-fn random_token() -> String {
+/// secrets.token_urlsafe(16). Fails closed: the token is the only
+/// authentication, so no OS randomness means no token, no server --
+/// never a predictable fallback seeded from the clock.
+fn random_token() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    fill_random(&mut bytes);
+    fill_random(&mut bytes)?;
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(22);
     for chunk in bytes.chunks(3) {
@@ -205,22 +208,17 @@ fn random_token() -> String {
             out.push(ALPHABET[((n >> shift) & 63) as usize] as char);
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(unix)]
-fn fill_random(bytes: &mut [u8]) {
+fn fill_random(bytes: &mut [u8]) -> std::io::Result<()> {
     use std::io::Read;
-    if let Ok(mut urandom) = fs::File::open("/dev/urandom") {
-        if urandom.read_exact(bytes).is_ok() {
-            return;
-        }
-    }
-    fill_random_fallback(bytes);
+    fs::File::open("/dev/urandom")?.read_exact(bytes)
 }
 
 #[cfg(windows)]
-fn fill_random(bytes: &mut [u8]) {
+fn fill_random(bytes: &mut [u8]) -> std::io::Result<()> {
     #[link(name = "bcrypt")]
     extern "system" {
         fn BCryptGenRandom(
@@ -242,28 +240,20 @@ fn fill_random(bytes: &mut [u8]) {
         )
     };
     if status != 0 {
-        fill_random_fallback(bytes);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("BCryptGenRandom failed (status {status:#x})"),
+        ));
     }
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-fn fill_random(bytes: &mut [u8]) {
-    fill_random_fallback(bytes);
-}
-
-/// Last resort only (OS RNG unavailable): time + pid through xorshift.
-fn fill_random_fallback(bytes: &mut [u8]) {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let mut state = nanos ^ ((std::process::id() as u64) << 32) | 1;
-    for byte in bytes.iter_mut() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        *byte = (state >> 32) as u8;
-    }
+fn fill_random(_bytes: &mut [u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "no OS randomness source on this platform",
+    ))
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -346,11 +336,20 @@ fn cmd_start(args: StartArgs) -> i32 {
         // permission warning would never be seen.
         backend::check_platform_permission();
     }
-    let token = args
+    let token = match args
         .token
         .clone()
         .or_else(|| env::var("ZEIGER_DAEMON_TOKEN").ok())
-        .unwrap_or_else(random_token);
+    {
+        Some(token) => token,
+        None => match random_token() {
+            Ok(token) => token,
+            Err(exc) => {
+                eprintln!("[zeiger] could not get randomness for pairing token: {exc}");
+                return 1;
+            }
+        },
+    };
     if daemon_child {
         return serve_and_cleanup(&args, token, true);
     }

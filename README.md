@@ -18,7 +18,7 @@ right-click, type text, and push/pull the clipboard between phone and PC.
 
 ```
 $ zeiger
-zeiger 0.4.0 — scan with your phone (same Wi-Fi):
+zeiger 0.9.2 — scan with your phone (same Wi-Fi):
 
   █▀▀▀▀▀█ ▄▀ ▄█▀▄ █▀▀▀▀▀█
   █ ███ █ ▀▄█▀▄▀  █ ███ █
@@ -194,7 +194,7 @@ terminal QR (the Rust binary renders its own). New work happens in Rust.
 | `zeiger start --host 127.0.0.1` | Bind address (default `0.0.0.0`, LAN) |
 | `zeiger start --no-qr` | Print only the URL, no QR |
 | `zeiger start --no-firewall-prompt` | Never prompt about the firewall |
-| `zeiger start --token <token>` | Fixed pairing token instead of random |
+| `zeiger start --token <token>` | Fixed pairing token instead of random (visible in process lists; random preferred) |
 
 Bare flags work too (`zeiger --port 53321`), as do `--port=53321` and
 unambiguous prefixes (`--fore` for `--foreground`).
@@ -421,10 +421,9 @@ layout-independent on Windows/macOS).
 
 1. TLS with a self-signed cert pinned by the QR code.
 2. ~~macOS (`CoreGraphics`) injection backend.~~ Landed in 0.9.0
-   (Windows `SendInput` in 0.8.0). Homebrew tap can follow now that
-   the Mac backend exists.
-3. Autostart (`systemd --user` unit / Windows startup) + packaging
-   (`cargo install zeiger`, AUR, winget).
+   (Windows `SendInput` in 0.8.0), Homebrew tap included.
+3. Autostart (`systemd --user` unit / Windows startup) + remaining
+   packaging (`cargo install zeiger`, winget). AUR already ships.
 4. QR stays the way in — scanning is the elegance, and the alternative
    (typing the laptop's IP by hand) is worse. Convenience additions
    only: mDNS (`zeiger.local`) so the URL is memorable, and an optional
