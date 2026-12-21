@@ -148,7 +148,7 @@ the Accessibility permission below for input injection.
 
 ### Arch Linux (AUR)
 
-Beta binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
+Binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
 
 ```sh
 yay -S zeiger-bin   # or: paru -S zeiger-bin
