@@ -43,23 +43,25 @@ pub fn log_file() -> PathBuf {
     state_dir().join("zeiger.log")
 }
 
+/// Runtime info for the running server (port/scheme/persistent flag,
+/// never the token) next to the pidfile, so a second `zeiger` can
+/// reprint the QR for a persistent-token instance.
+pub fn runtime_file() -> PathBuf {
+    state_dir().join("zeiger.runtime")
+}
+
 pub fn firewall_state_file() -> PathBuf {
     config_dir().join("state.json")
 }
 
-/// Where the persistent self-signed TLS cert lives, per OS
-/// convention: %APPDATA%\zeiger\tls on Windows,
-/// ~/Library/Application Support/zeiger/tls on macOS,
-/// ~/.config/zeiger/tls elsewhere (XDG_CONFIG_HOME honored).
-/// ZEIGER_TLS_DIR overrides (tests, throwaway instances).
-pub fn tls_dir() -> PathBuf {
-    if let Some(dir) = env::var_os("ZEIGER_TLS_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
+/// Per-OS app config dir: %APPDATA%\zeiger on Windows,
+/// ~/Library/Application Support/zeiger on macOS,
+/// ~/.config/zeiger elsewhere (XDG_CONFIG_HOME honored).
+pub fn app_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            return PathBuf::from(appdata).join("zeiger").join("tls");
+            return PathBuf::from(appdata).join("zeiger");
         }
     }
     #[cfg(target_os = "macos")]
@@ -67,9 +69,33 @@ pub fn tls_dir() -> PathBuf {
         return home_dir()
             .join("Library")
             .join("Application Support")
-            .join("zeiger")
-            .join("tls");
+            .join("zeiger");
     }
     #[allow(unreachable_code)]
-    config_dir().join("tls")
+    config_dir()
+}
+
+/// Where the persistent self-signed TLS cert lives: tls/ inside
+/// app_dir(). ZEIGER_TLS_DIR overrides (tests, throwaway instances).
+pub fn tls_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("ZEIGER_TLS_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    app_dir().join("tls")
+}
+
+/// Opt-in persistent pairing token file, sibling of tls/ inside
+/// app_dir(). ZEIGER_TOKEN_FILE overrides (tests).
+pub fn token_file() -> PathBuf {
+    if let Some(file) = env::var_os("ZEIGER_TOKEN_FILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(file);
+    }
+    app_dir().join("token")
+}
+
+/// Home dir for autostart entries (LaunchAgents etc.;
+/// only called on macOS/Windows).
+#[allow(dead_code)]
+pub fn home() -> PathBuf {
+    home_dir()
 }

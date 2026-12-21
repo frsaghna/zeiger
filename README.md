@@ -98,6 +98,10 @@ Tray GUIs suck.
   clipboard ride TLS 1.2/1.3 (WSS for the socket).
 - **Background daemon** — starts, prints the QR, gets out of the way.
   `stop` / `status` to manage it.
+- **Opt-in autostart + persistent token** — `zeiger autostart`
+  installs a login entry (systemd user unit / LaunchAgent / Windows
+  Startup) with a stored token, so the URL can be bookmarked.
+  Off by default; random-per-run stays the default.
 - **Firewall first-run prompt** — detects ufw/firewalld, asks once,
   remembers your answer. Never opens a port silently.
 - **Wayland-native input** — virtual device on `/dev/uinput`, so it works
@@ -201,12 +205,15 @@ terminal QR (the Rust binary renders its own). New work happens in Rust.
 | `zeiger start --foreground` | Stay in the terminal, Ctrl+C to stop |
 | `zeiger stop` | Stop the background server |
 | `zeiger status` | Is it running? |
+| `zeiger autostart` | Start at login with a persistent token; prints bookmarkable URL + QR |
+| `zeiger autostart off` | Remove the login entry (token file kept, running server untouched) |
 | `zeiger --version` | Print version |
 | `zeiger start --port 53321` | Use a different port (default `53320`) |
 | `zeiger start --host 127.0.0.1` | Bind address (default `0.0.0.0`, LAN) |
 | `zeiger start --no-qr` | Print only the URL, no QR |
 | `zeiger start --no-firewall-prompt` | Never prompt about the firewall |
 | `zeiger start --token <token>` | Fixed pairing token instead of random (visible in process lists; random preferred) |
+| `zeiger start --persistent-token` | Reuse the stored token (created `0600` if missing) instead of random per run |
 | `zeiger start --insecure-http` | Plain HTTP instead of HTTPS (debugging / ancient browsers; token + keystrokes in cleartext) |
 
 Bare flags work too (`zeiger --port 53321`), as do `--port=53321` and
@@ -221,6 +228,34 @@ certificate lives in `~/.config/zeiger/tls/` on Linux,
 `~/Library/Application Support/zeiger/tls/` on macOS, and
 `%APPDATA%\zeiger\tls\` on Windows; delete that folder to force a fresh
 cert (the phone will warn once more).
+
+### Autostart + persistent token (opt-in)
+
+```sh
+zeiger autostart        # install login entry, print URL + QR once
+zeiger autostart off    # remove login entry
+```
+
+`zeiger autostart` stores a pairing token in
+`~/.config/zeiger/token` on Linux (`~/Library/Application
+Support/zeiger/token` on macOS, `%APPDATA%\zeiger\token` on Windows;
+file mode `0600` on Unix) and installs a login entry that runs
+`zeiger start --foreground --persistent-token`: a systemd user unit
+(`~/.config/systemd/user/zeiger.service`, enabled with
+`systemctl --user`), a LaunchAgent
+(`~/Library/LaunchAgents/com.frsaghna.zeiger.plist`), or a Startup
+folder script on Windows. Scan the printed QR once and bookmark the
+URL — it keeps working across restarts and logins. Running plain
+`zeiger` while a persistent-token instance is up reprints the QR
+instead of erroring.
+
+Tradeoff, plainly: the token no longer dies when zeiger stops.
+Anyone who gets the URL has mouse + keyboard control until you
+rotate it: delete the token file and restart zeiger (or
+`zeiger autostart off` then `zeiger autostart`). `autostart off`
+removes only the login entry — it keeps the token file and does not
+stop a running server. Without `--persistent-token`/`autostart`,
+nothing changes: random token per run.
 
 ### Phone gestures
 
@@ -319,10 +354,14 @@ not a promise:
 Read this before you run it. zeiger gives whoever holds the token full
 mouse + keyboard control of your PC. Treat the QR like a key.
 
-- **Per-run token.** Every start generates a random pairing token
-  (OS randomness: `/dev/urandom`, `BCryptGenRandom` on Windows); the QR
-  encodes `https://<lan-ip>:53320/?t=<token>`. Every route requires the
-  token, compared in constant time. Stop zeiger and the token is dead.
+- **Per-run token (default).** Every start generates a random pairing
+  token (OS randomness: `/dev/urandom`, `BCryptGenRandom` on Windows);
+  the QR encodes `https://<lan-ip>:53320/?t=<token>`. Every route
+  requires the token, compared in constant time. Stop zeiger and the
+  token is dead. The one exception is opt-in: `--persistent-token` /
+  `zeiger autostart` stores the token in a `0600` file so the URL
+  survives restarts — convenient, and exactly as sensitive as it
+  sounds. Rotate by deleting the token file and restarting.
 - **LAN only.** The server binds to your local network. Use it on trusted
   Wi-Fi only. **Never port-forward it to the internet.**
 - **TLS, self-signed.** Token, keystrokes and clipboard travel over
@@ -443,7 +482,7 @@ which some apps ignore, and layout-independent unicode events on
 Windows/macOS), clipboard both ways, phone settings, firewall
 first-run prompt. Input injection on all three desktop platforms.
 
-Stubbed or missing: auto-discovery, autostart on boot, native
+Stubbed or missing: auto-discovery, native
 phone app, non-US keyboard layouts (key combos; typed text is
 layout-independent on Windows/macOS).
 
@@ -456,12 +495,16 @@ layout-independent on Windows/macOS).
    version of the same idea.)
 2. ~~macOS (`CoreGraphics`) injection backend.~~ Landed in 0.9.0
    (Windows `SendInput` in 0.8.0), Homebrew tap included.
-3. Autostart (`systemd --user` unit / Windows startup) + remaining
-   packaging (`cargo install zeiger`, winget). AUR already ships.
+3. ~~Autostart + opt-in persistent token.~~ Landed unreleased after
+   0.10.0: `zeiger autostart` (systemd user unit / LaunchAgent /
+   Windows Startup) with a stored `0600` token; random-per-run stays
+   the default. Remaining packaging: winget (the crates.io name
+   `zeiger` is already taken, so no `cargo install zeiger`). AUR and
+   Homebrew already ship.
 4. QR stays the way in — scanning is the elegance, and the alternative
    (typing the laptop's IP by hand) is worse. Convenience additions
-   only: mDNS (`zeiger.local`) so the URL is memorable, and an optional
-   persistent token for people who bookmark the page. No
+   only: mDNS (`zeiger.local`) so the URL is memorable, paired with
+   the persistent token for people who bookmark the page. No
    skip-the-QR pairing flow.
 5. Desktop-to-desktop mode: one keyboard/mouse/clipboard for laptop + PC.
 6. Native phone app, if the web page ever becomes the bottleneck.

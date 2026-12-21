@@ -11,6 +11,7 @@
 //! SendInput on Windows, CoreGraphics on macOS (Accessibility
 //! permission required there; startup says so when it's missing).
 
+mod autostart;
 mod backend;
 mod clipboard;
 mod firewall;
@@ -32,7 +33,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PORT: u16 = 53320;
 
 const HELP: &str = "\
-usage: zeiger [--version] [start|stop|status] [options]
+usage: zeiger [--version] [start|stop|status|autostart] [options]
 
 Phone as trackpad/keyboard/clipboard. One command, background server,
 QR in terminal. Bare `zeiger` is `zeiger start` with defaults.
@@ -41,12 +42,20 @@ commands:
   start                 start server (default)
   stop                  stop the background server
   status                is it running?
+  autostart             start at login with a persistent token
+                        (prints the bookmarkable URL + QR)
+  autostart off         remove the login entry (token file kept)
 
 start options:
   --port <port>         port to listen on (default 53320)
   --host <addr>         bind address (default 0.0.0.0, LAN)
   --token <token>       pairing token (default: random per run;
                         visible in process lists, random preferred)
+  --persistent-token    reuse the token stored in the config dir
+                        (created 0600 if missing; survives restarts,
+                        so the URL can be bookmarked -- anyone with
+                        the URL has control until you rotate it by
+                        deleting the token file and restarting)
   --foreground          do not background; Ctrl+C to stop
   --no-qr               print only the URL, no QR
   --no-firewall-prompt  never ask about opening the firewall port
@@ -64,6 +73,7 @@ struct StartArgs {
     port: u16,
     host: String,
     token: Option<String>,
+    persistent_token: bool,
     foreground: bool,
     no_qr: bool,
     no_firewall_prompt: bool,
@@ -76,6 +86,7 @@ impl Default for StartArgs {
             port: DEFAULT_PORT,
             host: "0.0.0.0".into(),
             token: None,
+            persistent_token: false,
             foreground: false,
             no_qr: false,
             no_firewall_prompt: false,
@@ -88,6 +99,7 @@ enum Command {
     Start(StartArgs),
     Stop,
     Status,
+    Autostart(bool), // true = enable, false = off
     Version,
     Help,
 }
@@ -99,6 +111,16 @@ fn parse_args(argv: &[String]) -> Result<Command, String> {
     if let Some(first) = argv.first() {
         match first.as_str() {
             "start" => rest = &argv[1..],
+            "autostart" => {
+                return match argv.get(1).map(|a| a.as_str()) {
+                    None | Some("on") => Ok(Command::Autostart(true)),
+                    Some("off") => Ok(Command::Autostart(false)),
+                    Some("-h") | Some("--help") => Ok(Command::Help),
+                    Some(other) => Err(format!(
+                        "invalid choice: {other:?} (choose from on, off)"
+                    )),
+                };
+            }
             "stop" | "status" => {
                 if argv.len() > 1 && argv[1] != "-h" && argv[1] != "--help" {
                     return Err(format!("unrecognized arguments: {}", argv[1..].join(" ")));
@@ -112,7 +134,7 @@ fn parse_args(argv: &[String]) -> Result<Command, String> {
             "-h" | "--help" => return Ok(Command::Help),
             other if !other.starts_with('-') => {
                 return Err(format!(
-                    "invalid choice: {other:?} (choose from start, stop, status)"
+                    "invalid choice: {other:?} (choose from start, stop, status, autostart)"
                 ));
             }
             _ => {} // bare start flags
@@ -126,6 +148,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
         "--port",
         "--host",
         "--token",
+        "--persistent-token",
         "--foreground",
         "--no-qr",
         "--no-firewall-prompt",
@@ -179,6 +202,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
             }
             "--host" => args.host = take_value(&mut i)?,
             "--token" => args.token = Some(take_value(&mut i)?),
+            "--persistent-token" => args.persistent_token = true,
             "--foreground" => args.foreground = true,
             "--no-qr" => args.no_qr = true,
             "--no-firewall-prompt" => args.no_firewall_prompt = true,
@@ -264,6 +288,118 @@ fn fill_random(_bytes: &mut [u8]) -> std::io::Result<()> {
     ))
 }
 
+/// Validate a token read from the token file. Loose on purpose
+/// (a user may hand-write their own), strict about the things that
+/// would silently break the URL: empty, whitespace, control chars.
+fn validate_token(token: &str) -> Result<(), String> {
+    if token.is_empty() {
+        return Err("token is empty".into());
+    }
+    if token.len() > 256 {
+        return Err("token is longer than 256 characters".into());
+    }
+    if token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("token contains whitespace or control characters".into());
+    }
+    Ok(())
+}
+
+/// Load the opt-in persistent token, creating it (0600 on Unix) if
+/// the file is missing or empty. A corrupt/unreadable file is a
+/// hard error, never a silent random fallback: that would break
+/// the bookmark/autostart URL without telling anyone.
+fn load_or_create_persistent_token(path: &std::path::Path) -> std::io::Result<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => {
+            let token = content.trim();
+            if !token.is_empty() {
+                validate_token(token).map_err(|why| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{}: {why}; fix or delete the file", path.display()),
+                    )
+                })?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+                }
+                return Ok(token.to_string());
+            }
+            // Empty file: fall through and (re)create below.
+        }
+        Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => {}
+        Err(exc) => {
+            return Err(std::io::Error::new(
+                exc.kind(),
+                format!("could not read token file {}: {exc}", path.display()),
+            ));
+        }
+    }
+    let token = random_token()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|exc| {
+        std::io::Error::new(
+            exc.kind(),
+            format!("could not write token file {}: {exc}", path.display()),
+        )
+    })?;
+    writeln!(file, "{token}")?;
+    Ok(token)
+}
+
+/// Runtime info next to the pidfile: port/scheme/persistent, never
+/// the token. Lets a second `zeiger` reprint the QR when the
+/// running instance uses the persistent token.
+#[derive(Debug, PartialEq)]
+struct RuntimeInfo {
+    port: u16,
+    scheme: String,
+    persistent: bool,
+}
+
+fn runtime_info_text(info: &RuntimeInfo) -> String {
+    format!(
+        "port={}\nscheme={}\npersistent={}\n",
+        info.port,
+        info.scheme,
+        if info.persistent { 1 } else { 0 }
+    )
+}
+
+fn parse_runtime_info(text: &str) -> Option<RuntimeInfo> {
+    let mut port = None;
+    let mut scheme = None;
+    let mut persistent = false;
+    for line in text.lines() {
+        let (key, value) = line.split_once('=')?;
+        match key {
+            "port" => port = value.parse().ok(),
+            "scheme" => scheme = Some(value.to_string()),
+            "persistent" => persistent = value == "1",
+            _ => {}
+        }
+    }
+    Some(RuntimeInfo {
+        port: port?,
+        scheme: scheme?,
+        persistent,
+    })
+}
+
+fn read_runtime_info() -> Option<RuntimeInfo> {
+    parse_runtime_info(&fs::read_to_string(paths::runtime_file()).ok()?)
+}
+
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -305,25 +441,31 @@ fn running_pid() -> Option<u32> {
     pid_alive(pid).then_some(pid)
 }
 
-fn write_pid_file() {
+fn write_pid_file(args: &StartArgs, persistent: bool) {
     let _ = fs::create_dir_all(paths::state_dir());
     let _ = fs::write(paths::pid_file(), std::process::id().to_string());
+    let info = RuntimeInfo {
+        port: args.port,
+        scheme: if args.insecure_http { "http" } else { "https" }.into(),
+        persistent,
+    };
+    let _ = fs::write(paths::runtime_file(), runtime_info_text(&info));
 }
 
 fn serve_and_cleanup(
     args: &StartArgs,
     token: String,
     tls_config: Option<std::sync::Arc<rustls::ServerConfig>>,
-    write_pid: bool,
+    persistent: bool,
 ) -> i32 {
+    // Pid + runtime files are written for foreground runs too
+    // (autostart runs foreground under systemd/launchd), so
+    // status/stop and the QR reprint see every instance.
     let result = server::serve(&args.host, args.port, token, tls_config, || {
-        if write_pid {
-            write_pid_file();
-        }
+        write_pid_file(args, persistent);
     });
-    if write_pid {
-        let _ = fs::remove_file(paths::pid_file());
-    }
+    let _ = fs::remove_file(paths::pid_file());
+    let _ = fs::remove_file(paths::runtime_file());
     match result {
         Ok(()) => 0,
         Err(exc) => {
@@ -333,8 +475,36 @@ fn serve_and_cleanup(
     }
 }
 
+fn print_url_and_qr(scheme: &str, port: u16, token: &str, no_qr: bool) {
+    let url = format!("{scheme}://{}:{port}/?t={token}", lan_ip());
+    if !no_qr {
+        match qr::render(&url) {
+            Some(code) => print!("{code}"),
+            None => println!("(could not render QR code)"),
+        }
+    }
+    println!("\n  {url}\n");
+}
+
 fn cmd_start(args: StartArgs) -> i32 {
     if let Some(pid) = running_pid() {
+        // Persistent-token instance: the URL is stable, so just
+        // show it again instead of erroring. Random-token instance
+        // keeps the old behavior (its token died with the terminal
+        // that printed it; stop and start for a fresh QR).
+        if let Some(info) = read_runtime_info().filter(|i| i.persistent) {
+            match load_or_create_persistent_token(&paths::token_file()) {
+                Ok(token) => {
+                    println!("zeiger already running (pid {pid}), persistent token:");
+                    print_url_and_qr(&info.scheme, info.port, &token, args.no_qr);
+                    return 0;
+                }
+                Err(exc) => {
+                    eprintln!("[zeiger] {exc}");
+                    return 1;
+                }
+            }
+        }
         println!("zeiger already running (pid {pid}). `zeiger stop` first.");
         return 1;
     }
@@ -349,20 +519,33 @@ fn cmd_start(args: StartArgs) -> i32 {
         // permission warning would never be seen.
         backend::check_platform_permission();
     }
-    let token = match args
-        .token
-        .clone()
-        .or_else(|| env::var("ZEIGER_DAEMON_TOKEN").ok())
-    {
-        Some(token) => token,
-        None => match random_token() {
-            Ok(token) => token,
-            Err(exc) => {
-                eprintln!("[zeiger] could not get randomness for pairing token: {exc}");
-                return 1;
+    // Token precedence: daemon-child env (parent already resolved
+    // it, kept out of process listings) > --token >
+    // --persistent-token (token file) > random per run (default;
+    // stop zeiger and the token is dead).
+    let daemon_persistent = env::var_os("ZEIGER_DAEMON_PERSISTENT").is_some();
+    let (token, persistent) =
+        if let Some(token) = env::var("ZEIGER_DAEMON_TOKEN").ok().filter(|t| !t.is_empty()) {
+            (token, daemon_persistent)
+        } else if let Some(token) = args.token.clone() {
+            (token, false)
+        } else if args.persistent_token {
+            match load_or_create_persistent_token(&paths::token_file()) {
+                Ok(token) => (token, true),
+                Err(exc) => {
+                    eprintln!("[zeiger] {exc}");
+                    return 1;
+                }
             }
-        },
-    };
+        } else {
+            match random_token() {
+                Ok(token) => (token, false),
+                Err(exc) => {
+                    eprintln!("[zeiger] could not get randomness for pairing token: {exc}");
+                    return 1;
+                }
+            }
+        };
     // HTTPS by default; the cert is loaded/generated here in the
     // parent so a failure is reported in the terminal, not buried
     // in the daemon log. The daemon child re-runs this and finds
@@ -380,18 +563,11 @@ fn cmd_start(args: StartArgs) -> i32 {
         }
     };
     if daemon_child {
-        return serve_and_cleanup(&args, token, tls_config, true);
+        return serve_and_cleanup(&args, token, tls_config, persistent);
     }
     let scheme = if args.insecure_http { "http" } else { "https" };
-    let url = format!("{scheme}://{}:{}/?t={token}", lan_ip(), args.port);
     println!("zeiger {VERSION} — scan with your phone (same Wi-Fi):\n");
-    if !args.no_qr {
-        match qr::render(&url) {
-            Some(code) => print!("{code}"),
-            None => println!("(could not render QR code)"),
-        }
-    }
-    println!("\n  {url}\n");
+    print_url_and_qr(scheme, args.port, &token, args.no_qr);
     if args.insecure_http {
         println!("WARNING: plain HTTP -- token and keystrokes in cleartext on your LAN.\n");
     } else {
@@ -401,13 +577,13 @@ fn cmd_start(args: StartArgs) -> i32 {
     let _ = std::io::stdout().flush();
     if args.foreground {
         println!("foreground mode — Ctrl+C to stop");
-        return serve_and_cleanup(&args, token, tls_config, false);
+        return serve_and_cleanup(&args, token, tls_config, persistent);
     }
-    daemonize(&args, token)
+    daemonize(&args, token, persistent)
 }
 
 #[cfg(unix)]
-fn daemonize(args: &StartArgs, token: String) -> i32 {
+fn daemonize(args: &StartArgs, token: String, persistent: bool) -> i32 {
     // Spawn ourselves instead of fork(): on macOS the parent has
     // already touched CoreGraphics (Accessibility check), and a
     // forked child calling CGEventSourceCreate aborts silently
@@ -448,6 +624,9 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
     ]);
     if args.insecure_http {
         cmd.arg("--insecure-http");
+    }
+    if persistent {
+        cmd.env("ZEIGER_DAEMON_PERSISTENT", "1");
     }
     cmd
     .env("ZEIGER_DAEMON_CHILD", "1")
@@ -504,7 +683,7 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
 }
 
 #[cfg(windows)]
-fn daemonize(args: &StartArgs, token: String) -> i32 {
+fn daemonize(args: &StartArgs, token: String, persistent: bool) -> i32 {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -542,6 +721,9 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
     if args.insecure_http {
         command.arg("--insecure-http");
     }
+    if persistent {
+        command.env("ZEIGER_DAEMON_PERSISTENT", "1");
+    }
     let child = command
         .env("ZEIGER_DAEMON_CHILD", "1")
         .env("ZEIGER_DAEMON_TOKEN", &token)
@@ -577,7 +759,7 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn daemonize(args: &StartArgs, token: String) -> i32 {
+fn daemonize(args: &StartArgs, token: String, persistent: bool) -> i32 {
     println!("background mode unsupported here; running in foreground");
     let tls_config = if args.insecure_http {
         None
@@ -590,7 +772,7 @@ fn daemonize(args: &StartArgs, token: String) -> i32 {
             }
         }
     };
-    serve_and_cleanup(args, token, tls_config, false)
+    serve_and_cleanup(args, token, tls_config, persistent)
 }
 
 fn cmd_stop() -> i32 {
@@ -628,12 +810,79 @@ fn cmd_stop() -> i32 {
     #[cfg(not(any(unix, windows)))]
     let stopped = false;
     let _ = fs::remove_file(paths::pid_file());
+    let _ = fs::remove_file(paths::runtime_file());
     if stopped {
         println!("stopped zeiger (pid {pid})");
         0
     } else {
         eprintln!("[zeiger] could not stop pid {pid}");
         1
+    }
+}
+
+fn cmd_autostart(enable: bool) -> i32 {
+    if !enable {
+        return match autostart::disable() {
+            Ok(outcome) => {
+                println!("autostart off: removed {}", outcome.path.display());
+                for note in &outcome.notes {
+                    println!("  {note}");
+                }
+                println!(
+                    "token file kept ({}); delete it to rotate/revoke.                      A running server was not stopped.",
+                    paths::token_file().display()
+                );
+                0
+            }
+            Err(exc) => {
+                eprintln!("[zeiger] could not disable autostart: {exc}");
+                1
+            }
+        };
+    }
+    let token = match load_or_create_persistent_token(&paths::token_file()) {
+        Ok(token) => token,
+        Err(exc) => {
+            eprintln!("[zeiger] {exc}");
+            return 1;
+        }
+    };
+    let exe = match env::current_exe() {
+        Ok(exe) => exe,
+        Err(exc) => {
+            eprintln!("[zeiger] could not find own executable: {exc}");
+            return 1;
+        }
+    };
+    let running = running_pid();
+    match autostart::enable(&exe, running.is_none()) {
+        Ok(outcome) => {
+            println!("autostart on: {}", outcome.path.display());
+            for note in &outcome.notes {
+                println!("  {note}");
+            }
+            match running {
+                Some(pid) => println!(
+                    "zeiger already running (pid {pid}); it keeps its current                      token until restarted. From next login the URL below works:"
+                ),
+                None if outcome.started_now => {
+                    println!("started now, and at every login. Bookmark this:")
+                }
+                None => println!(
+                    "starts at next login (or now: zeiger start --persistent-token).                      Bookmark this:"
+                ),
+            }
+            print_url_and_qr("https", DEFAULT_PORT, &token, false);
+            println!(
+                "persistent token: anyone with this URL has mouse+keyboard                  control until you rotate it (delete {} and restart).",
+                paths::token_file().display()
+            );
+            0
+        }
+        Err(exc) => {
+            eprintln!("[zeiger] could not enable autostart: {exc}");
+            1
+        }
     }
 }
 
@@ -656,6 +905,7 @@ fn main() -> ExitCode {
         Ok(Command::Start(args)) => cmd_start(args),
         Ok(Command::Stop) => cmd_stop(),
         Ok(Command::Status) => cmd_status(),
+        Ok(Command::Autostart(enable)) => cmd_autostart(enable),
         Ok(Command::Version) => {
             println!("zeiger {VERSION}");
             0
@@ -669,10 +919,68 @@ fn main() -> ExitCode {
             0
         }
         Err(message) => {
-            eprintln!("usage: zeiger [--version] [start|stop|status] [options]");
+            eprintln!("usage: zeiger [--version] [start|stop|status|autostart] [options]");
             eprintln!("zeiger: error: {message}");
             2
         }
     };
     ExitCode::from(code as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_token_path(name: &str) -> std::path::PathBuf {
+        let dir = env::temp_dir().join(format!("zeiger-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("token")
+    }
+
+    #[test]
+    fn persistent_token_created_then_reused() {
+        let path = temp_token_path("reuse");
+        let first = load_or_create_persistent_token(&path).unwrap();
+        assert!(!first.is_empty());
+        let second = load_or_create_persistent_token(&path).unwrap();
+        assert_eq!(first, second);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn persistent_token_empty_file_recreated() {
+        let path = temp_token_path("empty");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "  \n").unwrap();
+        let token = load_or_create_persistent_token(&path).unwrap();
+        assert!(!token.is_empty());
+        assert_eq!(load_or_create_persistent_token(&path).unwrap(), token);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn persistent_token_corrupt_file_is_fatal() {
+        let path = temp_token_path("corrupt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "two tokens\n").unwrap();
+        assert!(load_or_create_persistent_token(&path).is_err());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn runtime_info_round_trip() {
+        let info = RuntimeInfo {
+            port: 53321,
+            scheme: "https".into(),
+            persistent: true,
+        };
+        assert_eq!(parse_runtime_info(&runtime_info_text(&info)), Some(info));
+        assert!(parse_runtime_info("garbage").is_none());
+    }
 }
