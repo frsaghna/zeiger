@@ -272,8 +272,8 @@ avahi/Bonjour on UDP 5353; `--no-mdns` disables). So
 bookmark that survives moving networks — the QR still encodes the
 raw LAN IP because scanning that is the most reliable path in.
 No typing the name by hand: with a persistent token, the page the
-QR opens shows a small `bookmark: zeiger.local` link — tap it,
-then bookmark that page.
+QR opens has a bookmark row at the top of its SET tab — tap
+`open`, then bookmark that page.
 
 Honest caveats: cafe/campus Wi-Fi often has client isolation,
 where phone and laptop can't see each other at all — no name

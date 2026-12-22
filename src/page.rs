@@ -94,7 +94,6 @@ pub const PAGE: &str = r##"<!doctype html>
 <div id="padWrap">
   <div id="pad"></div>
   <header><b>ZEIGER</b><span id="conn">connecting…</span></header>
-  <!--ZEIGER_BOOKMARK_LINK-->
   <div id="padHint">drag move · tap click · tap-hold-drag<br>two fingers scroll both axes · three tap mid</div>
 </div>
 
@@ -156,6 +155,7 @@ pub const PAGE: &str = r##"<!doctype html>
 </section>
 
 <section id="setTab" class="tab">
+  <!--ZEIGER_BOOKMARK_LINK-->
   <h3>TOUCHPAD &amp; GESTURES</h3>
   <div class="set"><span>sensitivity <span id="sensVal"></span></span>
     <input type="range" id="sens" min="0.5" max="2.5" step="0.1"></div>
@@ -972,8 +972,9 @@ window.addEventListener("pagehide", releaseAll);
 ///
 /// The QR encodes the LAN IP (most reliable scan), but bookmarking
 /// that page saves the IP version, which breaks on the next network.
-/// So when the token is persistent and mDNS is on, the page offers a
-/// small link to itself at zeiger.local: tap it, bookmark that. The
+/// So when the token is persistent and mDNS is on, the SET tab
+/// offers a link to itself at zeiger.local: tap it, bookmark that.
+/// Top of SET, not on the trackpad: a side feature, not core. The
 /// server decides whether the snippet exists at all (random token or
 /// --no-mdns: no link, no JS, nothing to lie about); the JS only
 /// hides it when already on zeiger.local/localhost and builds the
@@ -988,10 +989,12 @@ pub fn render(bookmark_link: bool) -> String {
     }
 }
 
-// Sibling of #pad (not a child), so pad touch handlers never see
-// taps on it; header has pointer-events:none, this opts back in.
-// Inline style: the snippet is injected whole or not at all.
-const BOOKMARK_LINK: &str = r#"<a id="bookmarkLocal" hidden style="position:absolute;top:34px;left:14px;padding:6px 2px;font-size:11px;color:var(--dim);text-decoration:underline dotted;text-underline-offset:3px;pointer-events:auto">bookmark: zeiger.local ↗</a>"#;
+// A .set row at the top of the SET tab, styled like the settings
+// under it. The wrapper carries `hidden` (the row itself is
+// display:flex, which would override [hidden] on the link); the JS
+// unhides the row only when the link would be true. Inline style on
+// the link: the snippet is injected whole or not at all.
+const BOOKMARK_LINK: &str = r#"<div id="bookmarkLocalRow" hidden><div class="set"><span>bookmark<br><small style="color:var(--dim)">zeiger.local — same address on every network</small></span><a id="bookmarkLocal" style="flex:0 0 76px;padding:9px 6px;text-align:center;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;font-size:13px;text-decoration:none">open ↗</a></div></div>"#;
 
 const BOOKMARK_JS: &str = r#"// zeiger.local bookmark link (persistent token + mDNS only; the
 // server omits this snippet otherwise). Already on the name, or on
@@ -1006,7 +1009,7 @@ const BOOKMARK_JS: &str = r#"// zeiger.local bookmark link (persistent token + m
   link.href = location.protocol + "//zeiger.local" +
     (location.port ? ":" + location.port : "") +
     "/?t=" + encodeURIComponent(token);
-  link.hidden = false;
+  document.getElementById("bookmarkLocalRow").hidden = false;
 })();
 "#;
 
@@ -1018,6 +1021,10 @@ mod tests {
     fn bookmark_link_only_when_enabled() {
         let with = render(true);
         assert!(with.contains(r#"id="bookmarkLocal""#));
+        let set = with.find(r#"id="setTab""#).unwrap();
+        let link = with.find(r#"id="bookmarkLocal""#).unwrap();
+        let touchpad = with.find("TOUCHPAD").unwrap();
+        assert!(set < link && link < touchpad, "bookmark row tops the SET tab");
         assert!(with.contains("//zeiger.local"));
         assert!(!with.contains("ZEIGER_BOOKMARK"));
         let without = render(false);
