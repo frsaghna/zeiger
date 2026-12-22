@@ -77,8 +77,11 @@ fn hostname() -> Option<String> {
 }
 
 /// Names/addresses the cert must cover: the LAN IP the QR points
-/// at, loopback (local testing), localhost, the hostname (and its
-/// .local mDNS form), and a specific bind address when given.
+/// at, zeiger.local (the mDNS bookmark name), loopback (local
+/// testing), localhost, the hostname (and its .local mDNS form),
+/// and a specific bind address when given. Adding zeiger.local
+/// regenerated existing certs once on upgrade -- the phone warns
+/// one extra time, then never again.
 pub fn required_sans(bind_host: &str) -> Vec<String> {
     let mut sans: Vec<String> = Vec::new();
     let mut push = |name: &str| {
@@ -91,6 +94,7 @@ pub fn required_sans(bind_host: &str) -> Vec<String> {
     push("127.0.0.1");
     push("::1");
     push("localhost");
+    push(crate::mdns::MDNS_NAME);
     if let Some(host) = hostname() {
         // Strip any domain: "kimlaptop.lan" -> also cover bare name.
         if let Some((short, _)) = host.split_once('.') {

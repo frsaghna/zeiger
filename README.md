@@ -102,6 +102,10 @@ Tray GUIs suck.
   installs a login entry (systemd user unit / LaunchAgent / Windows
   Startup) with a stored token, so the URL can be bookmarked.
   Off by default; random-per-run stays the default.
+- **`zeiger.local` (mDNS)** — the server answers mDNS for
+  `zeiger.local`, so a bookmarked persistent-token URL keeps
+  working when the LAN IP changes (home → cafe → campus). The QR
+  still encodes the LAN IP. `--no-mdns` turns it off.
 - **Firewall first-run prompt** — detects ufw/firewalld, asks once,
   remembers your answer. Never opens a port silently.
 - **Wayland-native input** — virtual device on `/dev/uinput`, so it works
@@ -215,6 +219,7 @@ terminal QR (the Rust binary renders its own). New work happens in Rust.
 | `zeiger start --token <token>` | Fixed pairing token instead of random (visible in process lists; random preferred) |
 | `zeiger start --persistent-token` | Reuse the stored token (created `0600` if missing) instead of random per run |
 | `zeiger start --insecure-http` | Plain HTTP instead of HTTPS (debugging / ancient browsers; token + keystrokes in cleartext) |
+| `zeiger start --no-mdns` | Don't answer mDNS for `zeiger.local` (on by default) |
 
 Bare flags work too (`zeiger --port 53321`), as do `--port=53321` and
 unambiguous prefixes (`--fore` for `--foreground`).
@@ -245,9 +250,10 @@ file mode `0600` on Unix) and installs a login entry that runs
 `systemctl --user`), a LaunchAgent
 (`~/Library/LaunchAgents/com.frsaghna.zeiger.plist`), or a Startup
 folder script on Windows. Scan the printed QR once and bookmark the
-URL — it keeps working across restarts and logins. Running plain
-`zeiger` while a persistent-token instance is up reprints the QR
-instead of erroring.
+`zeiger.local` URL it prints — it keeps working across restarts,
+logins, and networks (the name follows the machine; the LAN IP in
+the QR does not). Running plain `zeiger` while a persistent-token
+instance is up reprints the QR instead of erroring.
 
 Tradeoff, plainly: the token no longer dies when zeiger stops.
 Anyone who gets the URL has mouse + keyboard control until you
@@ -256,6 +262,31 @@ rotate it: delete the token file and restart zeiger (or
 removes only the login entry — it keeps the token file and does not
 stop a running server. Without `--persistent-token`/`autostart`,
 nothing changes: random token per run.
+
+### zeiger.local (mDNS)
+
+While the server runs, it answers mDNS queries for `zeiger.local`
+with its current LAN IP (hand-rolled responder, coexists with
+avahi/Bonjour on UDP 5353; `--no-mdns` disables). So
+`https://zeiger.local:53320/?t=<persistent-token>` is the
+bookmark that survives moving networks — the QR still encodes the
+raw LAN IP because scanning that is the most reliable path in.
+No typing the name by hand: with a persistent token, the page the
+QR opens shows a small `bookmark: zeiger.local` link — tap it,
+then bookmark that page.
+
+Honest caveats: cafe/campus Wi-Fi often has client isolation,
+where phone and laptop can't see each other at all — no name
+fixes that. Android resolves `zeiger.local` through its system
+resolver (a legacy unicast querier -- the responder answers it in
+plain-DNS form, no cache-flush bit); a phone-wide private-DNS
+filter may still intercept `.local` lookups on some setups, in
+which case the QR/IP URL still works. One zeiger
+per LAN for the name to be unambiguous. The token is never put
+in mDNS records (that would broadcast the credential); mDNS only
+answers "where is zeiger", the token still gates every route.
+The cert covers `zeiger.local`, so upgrading regenerated it once
+— one extra certificate warning per device, then never again.
 
 ### Phone gestures
 
@@ -501,11 +532,10 @@ layout-independent on Windows/macOS).
    the default. Remaining packaging: winget (the crates.io name
    `zeiger` is already taken, so no `cargo install zeiger`). AUR and
    Homebrew already ship.
-4. QR stays the way in — scanning is the elegance, and the alternative
-   (typing the laptop's IP by hand) is worse. Convenience additions
-   only: mDNS (`zeiger.local`) so the URL is memorable, paired with
-   the persistent token for people who bookmark the page. No
-   skip-the-QR pairing flow.
+4. ~~mDNS (`zeiger.local`).~~ Landed unreleased after 0.10.0:
+   hand-rolled responder, bookmark URL survives network changes,
+   QR stays the way in (scanning is the elegance; typing an IP by
+   hand is worse). No skip-the-QR pairing flow.
 5. Desktop-to-desktop mode: one keyboard/mouse/clipboard for laptop + PC.
 6. Native phone app, if the web page ever becomes the bottleneck.
 

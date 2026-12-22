@@ -16,7 +16,7 @@
 use crate::backend::{make_backend, InputBackend};
 use crate::clipboard;
 use crate::json::{self, Value};
-use crate::page::PAGE;
+use crate::page;
 use crate::ws;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,6 +27,9 @@ use std::time::Duration;
 pub struct Server {
     token: String,
     backend: Mutex<Box<dyn InputBackend>>,
+    /// Persistent token + mDNS: page offers the zeiger.local
+    /// bookmark link (see page::render).
+    bookmark_link: bool,
 }
 
 /// One connection stream, plain or TLS, shareable between the
@@ -94,6 +97,7 @@ pub fn serve(
     port: u16,
     token: String,
     tls_config: Option<Arc<rustls::ServerConfig>>,
+    bookmark_link: bool,
     on_bound: impl FnOnce(),
 ) -> io::Result<()> {
     let backend = make_backend();
@@ -107,6 +111,7 @@ pub fn serve(
     let server = Arc::new(Server {
         token,
         backend: Mutex::new(backend),
+        bookmark_link,
     });
     // Thread per connection, but capped: the token check happens
     // after the request is read, so an uncapped accept loop lets
@@ -453,7 +458,11 @@ fn route(server: &Server, request: &Request) -> (u16, &'static str, Vec<u8>) {
     }
 
     match (request.method.as_str(), path) {
-        ("GET", "/") => (200, "text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
+        ("GET", "/") => (
+            200,
+            "text/html; charset=utf-8",
+            page::render(server.bookmark_link).into_bytes(),
+        ),
         ("GET", "/api/ping") => {
             let backend = server.backend.lock().unwrap();
             json_response(

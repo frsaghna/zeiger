@@ -94,6 +94,7 @@ pub const PAGE: &str = r##"<!doctype html>
 <div id="padWrap">
   <div id="pad"></div>
   <header><b>ZEIGER</b><span id="conn">connecting…</span></header>
+  <!--ZEIGER_BOOKMARK_LINK-->
   <div id="padHint">drag move · tap click · tap-hold-drag<br>two fingers scroll both axes · three tap mid</div>
 </div>
 
@@ -180,6 +181,7 @@ pub const PAGE: &str = r##"<!doctype html>
 </div>
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
+/*ZEIGER_BOOKMARK_JS*/
 const status = document.getElementById("status");
 // Bottom status line has two owners: one-off messages (clipboard,
 // errors) and transport state. Track which, so a reconnect can
@@ -965,3 +967,61 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", releaseAll);
 </script></body></html>
 "##;
+
+/// Serve the page, optionally with the zeiger.local bookmark link.
+///
+/// The QR encodes the LAN IP (most reliable scan), but bookmarking
+/// that page saves the IP version, which breaks on the next network.
+/// So when the token is persistent and mDNS is on, the page offers a
+/// small link to itself at zeiger.local: tap it, bookmark that. The
+/// server decides whether the snippet exists at all (random token or
+/// --no-mdns: no link, no JS, nothing to lie about); the JS only
+/// hides it when already on zeiger.local/localhost and builds the
+/// href from the current scheme/port/token.
+pub fn render(bookmark_link: bool) -> String {
+    if bookmark_link {
+        PAGE.replace("<!--ZEIGER_BOOKMARK_LINK-->", BOOKMARK_LINK)
+            .replace("/*ZEIGER_BOOKMARK_JS*/", BOOKMARK_JS)
+    } else {
+        PAGE.replace("<!--ZEIGER_BOOKMARK_LINK-->", "")
+            .replace("/*ZEIGER_BOOKMARK_JS*/", "")
+    }
+}
+
+// Sibling of #pad (not a child), so pad touch handlers never see
+// taps on it; header has pointer-events:none, this opts back in.
+// Inline style: the snippet is injected whole or not at all.
+const BOOKMARK_LINK: &str = r#"<a id="bookmarkLocal" hidden style="position:absolute;top:34px;left:14px;padding:6px 2px;font-size:11px;color:var(--dim);text-decoration:underline dotted;text-underline-offset:3px;pointer-events:auto">bookmark: zeiger.local ↗</a>"#;
+
+const BOOKMARK_JS: &str = r#"// zeiger.local bookmark link (persistent token + mDNS only; the
+// server omits this snippet otherwise). Already on the name, or on
+// localhost where the name means nothing: stay hidden. No token in
+// the URL means this page could not have loaded over HTTP anyway
+// (every route 401s without it), but hide rather than link bare.
+(function(){
+  const host = location.hostname.toLowerCase();
+  if (!token || host === "zeiger.local" || host === "localhost" ||
+      host === "127.0.0.1" || host === "::1") return;
+  const link = document.getElementById("bookmarkLocal");
+  link.href = location.protocol + "//zeiger.local" +
+    (location.port ? ":" + location.port : "") +
+    "/?t=" + encodeURIComponent(token);
+  link.hidden = false;
+})();
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+
+    #[test]
+    fn bookmark_link_only_when_enabled() {
+        let with = render(true);
+        assert!(with.contains(r#"id="bookmarkLocal""#));
+        assert!(with.contains("//zeiger.local"));
+        assert!(!with.contains("ZEIGER_BOOKMARK"));
+        let without = render(false);
+        assert!(!without.contains("bookmarkLocal"));
+        assert!(!without.contains("ZEIGER_BOOKMARK"));
+    }
+}

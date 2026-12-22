@@ -16,6 +16,7 @@ mod backend;
 mod clipboard;
 mod firewall;
 mod json;
+mod mdns;
 mod page;
 mod paths;
 mod qr;
@@ -63,6 +64,10 @@ start options:
   --insecure-http       serve plain HTTP instead of HTTPS
                         (debugging / ancient browsers only;
                         token + keystrokes in cleartext)
+  --no-mdns             do not answer mDNS for zeiger.local
+                        (on by default; the name follows the
+                        machine across networks, the QR still
+                        encodes the LAN IP)
 
   --version             print version
   -h, --help            print this help
@@ -78,6 +83,7 @@ struct StartArgs {
     no_qr: bool,
     no_firewall_prompt: bool,
     insecure_http: bool,
+    no_mdns: bool,
 }
 
 impl Default for StartArgs {
@@ -91,6 +97,7 @@ impl Default for StartArgs {
             no_qr: false,
             no_firewall_prompt: false,
             insecure_http: false,
+            no_mdns: false,
         }
     }
 }
@@ -153,6 +160,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
         "--no-qr",
         "--no-firewall-prompt",
         "--insecure-http",
+        "--no-mdns",
         "--help",
     ];
     let mut args = StartArgs::default();
@@ -207,6 +215,7 @@ fn parse_start_args(argv: &[String]) -> Result<StartArgs, String> {
             "--no-qr" => args.no_qr = true,
             "--no-firewall-prompt" => args.no_firewall_prompt = true,
             "--insecure-http" => args.insecure_http = true,
+            "--no-mdns" => args.no_mdns = true,
             _ => unreachable!(),
         }
         i += 1;
@@ -357,22 +366,24 @@ fn load_or_create_persistent_token(path: &std::path::Path) -> std::io::Result<St
     Ok(token)
 }
 
-/// Runtime info next to the pidfile: port/scheme/persistent, never
-/// the token. Lets a second `zeiger` reprint the QR when the
+/// Runtime info next to the pidfile: port/scheme/persistent/mdns,
+/// never the token. Lets a second `zeiger` reprint the QR when the
 /// running instance uses the persistent token.
 #[derive(Debug, PartialEq)]
 struct RuntimeInfo {
     port: u16,
     scheme: String,
     persistent: bool,
+    mdns: bool,
 }
 
 fn runtime_info_text(info: &RuntimeInfo) -> String {
     format!(
-        "port={}\nscheme={}\npersistent={}\n",
+        "port={}\nscheme={}\npersistent={}\nmdns={}\n",
         info.port,
         info.scheme,
-        if info.persistent { 1 } else { 0 }
+        if info.persistent { 1 } else { 0 },
+        if info.mdns { 1 } else { 0 }
     )
 }
 
@@ -380,12 +391,16 @@ fn parse_runtime_info(text: &str) -> Option<RuntimeInfo> {
     let mut port = None;
     let mut scheme = None;
     let mut persistent = false;
+    // Missing mdns= means a pre-mDNS daemon wrote the file:
+    // it does not answer zeiger.local, so default false.
+    let mut mdns = false;
     for line in text.lines() {
         let (key, value) = line.split_once('=')?;
         match key {
             "port" => port = value.parse().ok(),
             "scheme" => scheme = Some(value.to_string()),
             "persistent" => persistent = value == "1",
+            "mdns" => mdns = value == "1",
             _ => {}
         }
     }
@@ -393,6 +408,7 @@ fn parse_runtime_info(text: &str) -> Option<RuntimeInfo> {
         port: port?,
         scheme: scheme?,
         persistent,
+        mdns,
     })
 }
 
@@ -448,6 +464,7 @@ fn write_pid_file(args: &StartArgs, persistent: bool) {
         port: args.port,
         scheme: if args.insecure_http { "http" } else { "https" }.into(),
         persistent,
+        mdns: !args.no_mdns,
     };
     let _ = fs::write(paths::runtime_file(), runtime_info_text(&info));
 }
@@ -461,8 +478,17 @@ fn serve_and_cleanup(
     // Pid + runtime files are written for foreground runs too
     // (autostart runs foreground under systemd/launchd), so
     // status/stop and the QR reprint see every instance.
-    let result = server::serve(&args.host, args.port, token, tls_config, || {
+    // Bookmark link only when the bookmark would stay true:
+    // persistent token and mDNS answering for zeiger.local.
+    let bookmark_link = persistent && !args.no_mdns;
+    let result = server::serve(&args.host, args.port, token, tls_config, bookmark_link, || {
         write_pid_file(args, persistent);
+        // mDNS starts only once the server is actually bound,
+        // so zeiger.local never points at a dead port. Failure
+        // inside is logged, never fatal (see mdns.rs).
+        if !args.no_mdns {
+            mdns::spawn(&args.host);
+        }
     });
     let _ = fs::remove_file(paths::pid_file());
     let _ = fs::remove_file(paths::runtime_file());
@@ -475,7 +501,11 @@ fn serve_and_cleanup(
     }
 }
 
-fn print_url_and_qr(scheme: &str, port: u16, token: &str, no_qr: bool) {
+fn print_url_and_qr(scheme: &str, port: u16, token: &str, no_qr: bool, bookmark: bool) {
+    // QR encodes the LAN IP: the most reliable scan. The
+    // zeiger.local bookmark line only prints for persistent
+    // tokens with mDNS on -- a random token dies with the run,
+    // so a bookmark of it would be a lie.
     let url = format!("{scheme}://{}:{port}/?t={token}", lan_ip());
     if !no_qr {
         match qr::render(&url) {
@@ -483,7 +513,14 @@ fn print_url_and_qr(scheme: &str, port: u16, token: &str, no_qr: bool) {
             None => println!("(could not render QR code)"),
         }
     }
-    println!("\n  {url}\n");
+    println!("\n  {url}");
+    if bookmark {
+        println!(
+            "  bookmark: {scheme}://{}:{port}/?t={token}  (same on every network)",
+            mdns::MDNS_NAME
+        );
+    }
+    println!();
 }
 
 fn cmd_start(args: StartArgs) -> i32 {
@@ -496,7 +533,7 @@ fn cmd_start(args: StartArgs) -> i32 {
             match load_or_create_persistent_token(&paths::token_file()) {
                 Ok(token) => {
                     println!("zeiger already running (pid {pid}), persistent token:");
-                    print_url_and_qr(&info.scheme, info.port, &token, args.no_qr);
+                    print_url_and_qr(&info.scheme, info.port, &token, args.no_qr, info.mdns);
                     return 0;
                 }
                 Err(exc) => {
@@ -567,7 +604,7 @@ fn cmd_start(args: StartArgs) -> i32 {
     }
     let scheme = if args.insecure_http { "http" } else { "https" };
     println!("zeiger {VERSION} — scan with your phone (same Wi-Fi):\n");
-    print_url_and_qr(scheme, args.port, &token, args.no_qr);
+    print_url_and_qr(scheme, args.port, &token, args.no_qr, persistent && !args.no_mdns);
     if args.insecure_http {
         println!("WARNING: plain HTTP -- token and keystrokes in cleartext on your LAN.\n");
     } else {
@@ -624,6 +661,9 @@ fn daemonize(args: &StartArgs, token: String, persistent: bool) -> i32 {
     ]);
     if args.insecure_http {
         cmd.arg("--insecure-http");
+    }
+    if args.no_mdns {
+        cmd.arg("--no-mdns");
     }
     if persistent {
         cmd.env("ZEIGER_DAEMON_PERSISTENT", "1");
@@ -720,6 +760,9 @@ fn daemonize(args: &StartArgs, token: String, persistent: bool) -> i32 {
     ]);
     if args.insecure_http {
         command.arg("--insecure-http");
+    }
+    if args.no_mdns {
+        command.arg("--no-mdns");
     }
     if persistent {
         command.env("ZEIGER_DAEMON_PERSISTENT", "1");
@@ -872,7 +915,7 @@ fn cmd_autostart(enable: bool) -> i32 {
                     "starts at next login (or now: zeiger start --persistent-token).                      Bookmark this:"
                 ),
             }
-            print_url_and_qr("https", DEFAULT_PORT, &token, false);
+            print_url_and_qr("https", DEFAULT_PORT, &token, false, true);
             println!(
                 "persistent token: anyone with this URL has mouse+keyboard                  control until you rotate it (delete {} and restart).",
                 paths::token_file().display()
@@ -979,6 +1022,7 @@ mod tests {
             port: 53321,
             scheme: "https".into(),
             persistent: true,
+            mdns: true,
         };
         assert_eq!(parse_runtime_info(&runtime_info_text(&info)), Some(info));
         assert!(parse_runtime_info("garbage").is_none());
