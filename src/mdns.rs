@@ -24,10 +24,19 @@
 //! isolation) logs one line and the server keeps running: mDNS is
 //! convenience, never fatal. `--no-mdns` turns it off.
 //!
-//! Idle cost: one thread parked in recv_from, no timers, no
-//! periodic announcements. The LAN IP is resolved at query time
-//! (the UDP-connect trick in `crate::lan_ip`), so moving networks
-//! needs no restart.
+//! Idle cost: one thread parked in recv_from, waking every few
+//! seconds to notice network changes, no periodic announcements.
+//! The LAN IP is resolved at query time (the UDP-connect trick
+//! in `crate::lan_ip`).
+//!
+//! Autostart races the network: at boot the service can start
+//! before Wi-Fi associates, when there is no LAN interface yet
+//! (lan_ip falls back to 127.0.0.1 and the multicast join fails
+//! ENODEV). Giving up there left zeiger.local dead until a manual
+//! restart, so setup retries with backoff until a usable LAN IP
+//! appears, and rejoins when the IP changes (office -> home,
+//! suspend/resume on another network): the multicast membership
+//! is tied to the interface it joined on.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
@@ -53,30 +62,78 @@ const CACHE_FLUSH: u16 = 0x8000;
 /// never fails the caller.
 pub fn spawn(bind_host: &str) {
     let fixed_ip = match bind_host.parse::<Ipv4Addr>() {
-        Ok(ip) if !ip.is_unspecified() => Some(ip),
+        Ok(ip) if !ip.is_unspecified() && !ip.is_loopback() => Some(ip),
         _ => None,
     };
-    std::thread::spawn(move || {
-        if let Err(exc) = run(fixed_ip) {
-            eprintln!("[zeiger] mDNS off (zeiger.local unavailable): {exc}");
-        }
-    });
+    std::thread::spawn(move || run(fixed_ip));
 }
 
 fn current_ip(fixed_ip: Option<Ipv4Addr>) -> Ipv4Addr {
     fixed_ip.unwrap_or_else(|| crate::lan_ip().parse().unwrap_or(Ipv4Addr::LOCALHOST))
 }
 
-fn run(fixed_ip: Option<Ipv4Addr>) -> io::Result<()> {
+/// An IP mDNS can actually join/answer on. Loopback means "no
+/// network yet" (the lan_ip fallback at boot); link-local means
+/// DHCP has not finished. Neither is reachable from the phone.
+fn usable_ip(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_link_local()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+}
+
+fn run(fixed_ip: Option<Ipv4Addr>) -> ! {
+    let mut backoff = Duration::from_secs(1);
+    let mut logged_waiting = false;
+    loop {
+        match setup(fixed_ip) {
+            Ok((socket, joined_ip)) => {
+                backoff = Duration::from_secs(1);
+                logged_waiting = false;
+                serve(&socket, joined_ip, fixed_ip);
+                // serve returns only when the LAN IP changed:
+                // drop the socket (and its stale membership)
+                // and rejoin on the new network.
+                eprintln!("[zeiger] mDNS: network changed, rejoining");
+            }
+            Err(exc) => {
+                if !logged_waiting {
+                    eprintln!("[zeiger] mDNS waiting for network ({exc}); retrying");
+                    logged_waiting = true;
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+            }
+        }
+    }
+}
+
+fn setup(fixed_ip: Option<Ipv4Addr>) -> io::Result<(UdpSocket, Ipv4Addr)> {
+    let ip = current_ip(fixed_ip);
+    if !usable_ip(ip) {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            format!("no LAN IP yet ({ip})"),
+        ));
+    }
     let socket = bind_reuse()?;
-    socket.join_multicast_v4(&MDNS_GROUP, &Ipv4Addr::UNSPECIFIED)?;
+    // Join on the LAN interface specifically, not UNSPECIFIED:
+    // at boot the default route may not exist yet (ENODEV), and
+    // an explicit interface makes the membership's lifetime
+    // obvious when the network changes.
+    socket.join_multicast_v4(&MDNS_GROUP, &ip)?;
     // RFC 6762: mDNS packets go out with TTL 255 so receivers can
     // tell they originated on-link.
     let _ = socket.set_multicast_ttl_v4(255);
-    eprintln!(
-        "[zeiger] mDNS: {MDNS_NAME} -> {} (UDP {MDNS_PORT})",
-        current_ip(fixed_ip)
-    );
+    // Wake periodically to notice network changes even when no
+    // queries arrive (a stale membership hears none).
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    eprintln!("[zeiger] mDNS: {MDNS_NAME} -> {ip} (UDP {MDNS_PORT})");
+    Ok((socket, ip))
+}
+
+fn serve(socket: &UdpSocket, joined_ip: Ipv4Addr, fixed_ip: Option<Ipv4Addr>) {
     // One gratuitous announcement so caches learn the name
     // without waiting for a query. No periodic re-announce:
     // idle means idle.
@@ -86,7 +143,7 @@ fn run(fixed_ip: Option<Ipv4Addr>) -> io::Result<()> {
             qtype: TYPE_A,
             qu: false,
         }],
-        current_ip(fixed_ip),
+        joined_ip,
         false,
     ) {
         let _ = socket.send_to(&announce, (MDNS_GROUP, MDNS_PORT));
@@ -109,6 +166,18 @@ fn run(fixed_ip: Option<Ipv4Addr>) -> io::Result<()> {
     loop {
         let (len, src) = match socket.recv_from(&mut buf) {
             Ok(pair) => pair,
+            Err(exc)
+                if matches!(
+                    exc.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                // Read timeout: the periodic network check.
+                if current_ip(fixed_ip) != joined_ip {
+                    return;
+                }
+                continue;
+            }
             Err(_) => {
                 // Transient recv errors (e.g. ICMP port
                 // unreachable surfacing on some platforms) must
@@ -117,6 +186,9 @@ fn run(fixed_ip: Option<Ipv4Addr>) -> io::Result<()> {
                 continue;
             }
         };
+        if current_ip(fixed_ip) != joined_ip {
+            return;
+        }
         let Some((id, questions)) = parse_query(&buf[..len]) else {
             continue;
         };
@@ -633,5 +705,16 @@ mod tests {
         loopy[12] = 0xC0;
         loopy[13] = 12;
         assert!(parse_query(&loopy).is_none());
+    }
+
+    #[test]
+    fn usable_ip_rejects_boot_and_dhcp_states() {
+        // Boot race: lan_ip fallback before Wi-Fi associates.
+        assert!(!usable_ip(Ipv4Addr::LOCALHOST));
+        assert!(!usable_ip(Ipv4Addr::UNSPECIFIED));
+        // DHCP not finished yet.
+        assert!(!usable_ip(Ipv4Addr::new(169, 254, 1, 2)));
+        assert!(usable_ip(Ipv4Addr::new(192, 168, 1, 18)));
+        assert!(usable_ip(Ipv4Addr::new(10, 100, 8, 133)));
     }
 }
