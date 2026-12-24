@@ -83,11 +83,93 @@ pub fn make_backend() -> Box<dyn InputBackend> {
 
 /// One-time platform permission check, called from the foreground
 /// parent before daemonizing so the user actually sees it in their
-/// terminal (the daemon's stderr goes to the log file). Only macOS
-/// needs this today: CGEvent posting requires Accessibility access.
+/// terminal (the daemon's stderr goes to the log file). macOS needs
+/// Accessibility access for CGEvent posting; Linux needs write
+/// access to /dev/uinput, root-only by default on plain Arch and
+/// friends (Omarchy and some distros pre-wire it).
 pub fn check_platform_permission() {
     #[cfg(target_os = "macos")]
     mac::check_permission();
+    #[cfg(target_os = "linux")]
+    linux::check_permission();
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::{BufRead, IsTerminal, Write};
+    use std::process::Command;
+
+    /// The one-time setup: udev rule so /dev/uinput is group-writable
+    /// forever, user joins the input group, ACL so this session works
+    /// before the next login.
+    fn setup_cmd(user: &str) -> String {
+        let rule = "KERNEL==\"uinput\", GROUP=\"input\", MODE=\"0660\", OPTIONS+=\"static_node=uinput\"";
+        format!(
+            "printf '%s\n' '{rule}' | sudo tee /etc/udev/rules.d/99-zeiger-uinput.rules >/dev/null \
+             && sudo udevadm control --reload-rules \
+             && sudo modprobe uinput \
+             && sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput \
+             && sudo usermod -aG input {user} \
+             && sudo setfacl -m u:{user}:rw /dev/uinput"
+        )
+    }
+
+    pub fn check_permission() {
+        // Writable already (Omarchy, pre-wired distro, root): done.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .is_ok()
+        {
+            return;
+        }
+        let user = std::env::var("USER").unwrap_or_default();
+        let cmd = setup_cmd(&user);
+        if user.is_empty()
+            || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
+        {
+            println!(
+                "  note: no write access to /dev/uinput, so mouse/keyboard \n                 injection is off. One-time setup:
+    {cmd}"
+            );
+            return;
+        }
+        println!(
+            "zeiger needs permission to inject mouse/keyboard events \n             (/dev/uinput is root-only on this system)."
+        );
+        print!("Set it up? This runs:
+    {cmd}
+[y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        let answer = match std::io::stdin().lock().read_line(&mut answer) {
+            Ok(_) => answer.trim().to_lowercase(),
+            Err(_) => String::new(),
+        };
+        if answer != "y" && answer != "yes" {
+            println!(
+                "  ok, not changing anything. Clipboard still works; \n                 injection stays off until you run:
+    {cmd}"
+            );
+            return;
+        }
+        // Explicit yes: run it in this terminal so sudo can ask directly.
+        let rc = Command::new("sh")
+            .args(["-c", &cmd])
+            .status()
+            .map(|s| s.code().unwrap_or(1))
+            .unwrap_or(1);
+        if rc == 0 {
+            println!(
+                "  injection permission set up. Works now via ACL; \n                 after your next login the input group covers it."
+            );
+        } else {
+            println!(
+                "  that did not go through (exit {rc}). You can run it \n                 yourself anytime:
+    {cmd}"
+            );
+        }
+    }
 }
 
 // Linux input event codes (linux/input-event-codes.h), US layout.
