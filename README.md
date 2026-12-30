@@ -49,8 +49,8 @@ running in background (pid 12345). `zeiger stop` to stop, log: ~/.local/state/ze
 ## Why
 
 Phone-as-trackpad tools usually mean: install a desktop app, install a
-phone app, create an account or pair through three screens, and live with
-a tray icon forever.
+phone app, create an account or pair through three screens, and keep
+a tray icon around.
 
 zeiger is the opposite bet:
 
@@ -66,7 +66,6 @@ zeiger is the opposite bet:
   random pairing token per run, LAN only, and a firewall prompt that
   asks once instead of failing silently.
 
-Tray GUIs suck.
 
 ## Features
 
