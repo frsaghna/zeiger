@@ -2,7 +2,7 @@
 pkgname=zeiger-bin
 pkgver=0.11.0
 pkgrel=1
-pkgdesc='Phone as trackpad, keyboard and clipboard - one command, QR scan, no tray GUI (binary)'
+pkgdesc='Phone as trackpad, keyboard and clipboard - one command, QR scan (binary)'
 arch=('x86_64')
 url='https://github.com/frsaghna/zeiger'
 license=('MIT')

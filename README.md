@@ -3,7 +3,7 @@
 > *Zeiger* (German): pointer. Also the hand of a clock — the thing that points.
 
 **Your phone as a trackpad, keyboard and clipboard for your PC.**
-One command. One QR scan. No tray GUI, no app install.
+One command. One QR scan. No app install.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -49,8 +49,7 @@ running in background (pid 12345). `zeiger stop` to stop, log: ~/.local/state/ze
 ## Why
 
 Phone-as-trackpad tools usually mean: install a desktop app, install a
-phone app, create an account or pair through three screens, and keep
-a tray icon around.
+phone app, create an account or pair through three screens.
 
 zeiger is the opposite bet:
 
@@ -499,7 +498,7 @@ on Windows and is the right choice if you want an app.
 zeiger copies AirPad's *controls* — gestures, sticky modifiers,
 shortcuts, F-keys, media keys, text streaming, settings — into a web
 page, and strips everything else to a skeleton: one binary, one
-command, one QR scan, nothing installed on the phone, no tray icon.
+command, one QR scan, nothing installed on the phone.
 What it gives up (for now): auto-discovery, trusted-device
 identity, native phone app. What it gains:
 starting it takes one word, and the whole server is a few thousand
@@ -547,7 +546,7 @@ layout-independent on Windows/macOS).
 ## Contributing
 
 Issues and PRs welcome. Keep it minimal: near-zero dependencies (TLS
-being the one deliberate exception), no tray GUI, no account, no
+being the one deliberate exception), no account, no
 cloud. If a feature needs a heavy dependency, it probably doesn't
 belong here yet. `python/zeiger.py` is the frozen
 reference implementation — fixes go in the Rust code.

@@ -2,8 +2,7 @@
 //!
 //! Type one command. It backgrounds itself, prints a QR code in the
 //! terminal, you scan it with your phone, and the phone becomes a
-//! trackpad, keyboard and clipboard bridge. No GUI, no tray icon, no
-//! account, no cloud.
+//! trackpad, keyboard and clipboard bridge. No account, no cloud.
 //!
 //! Rust rewrite of the Python prototype (kept in python/zeiger.py as
 //! reference): same CLI, same routes, same phone UI, one static binary.

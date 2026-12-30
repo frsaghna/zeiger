@@ -1,5 +1,5 @@
 pkgbase = zeiger-bin
-	pkgdesc = Phone as trackpad, keyboard and clipboard - one command, QR scan, no tray GUI (binary)
+	pkgdesc = Phone as trackpad, keyboard and clipboard - one command, QR scan (binary)
 	pkgver = 0.11.0
 	pkgrel = 1
 	url = https://github.com/frsaghna/zeiger

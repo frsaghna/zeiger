@@ -249,7 +249,7 @@ def frame(t):
         (4.0, "drag on the phone, cursor moves"),
         (7.5, "two fingers scroll"),
         (9.5, "typing lands on the pc"),
-        (12.0, "zeiger — no tray GUI"),
+        (12.0, "zeiger — github.com/frsaghna/zeiger"),
     ]
     cap = ""
     for start, text in captions:

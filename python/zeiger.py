@@ -3,7 +3,7 @@
 
 Type one command. It backgrounds itself, prints a QR code in the terminal,
 you scan it with your phone, and the phone becomes a trackpad, keyboard and
-clipboard bridge. No GUI, no tray icon, no account, no cloud.
+clipboard bridge. No account, no cloud.
 
 Prototype: Python standard library only. Input injection on Linux goes
 through /dev/uinput (works on Wayland/Hyprland and X11). Other platforms

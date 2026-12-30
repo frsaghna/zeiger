@@ -4,7 +4,7 @@ version = "0.11.0"
 edition = "2021"
 rust-version = "1.71"
 license = "MIT"
-description = "Terminal-first phone trackpad/keyboard/clipboard. One command, QR in terminal, no tray GUI."
+description = "Terminal-first phone trackpad/keyboard/clipboard. One command, QR in terminal, scan, done."
 repository = "https://github.com/frsaghna/zeiger"
 
 # Minimal on purpose. QR encoding is not worth hand-rolling, and
