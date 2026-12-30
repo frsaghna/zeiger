@@ -7,6 +7,11 @@ One command. One QR scan. No tray GUI, no app install.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+![zeiger demo: one command prints a QR, the phone scans it and becomes a trackpad, keyboard and clipboard](assets/demo.gif)
+
+*Animated demo of the flow. The phone UI, terminal output and gestures
+are the real ones; the QR is illustrative.*
+
 ```sh
 zeiger
 ```
@@ -18,7 +23,7 @@ right-click, type text, and push/pull the clipboard between phone and PC.
 
 ```
 $ zeiger
-zeiger 0.10.0 — scan with your phone (same Wi-Fi):
+zeiger 0.11.0 — scan with your phone (same Wi-Fi):
 
   █▀▀▀▀▀█ ▄▀ ▄█▀▄ █▀▀▀▀▀█
   █ ███ █ ▀▄█▀▄▀  █ ███ █
@@ -118,29 +123,17 @@ Tray GUIs suck.
 
 ## Install
 
-### Download a binary (recommended)
+Pick your platform, install, run `zeiger`, scan the QR. That's the
+whole setup; nothing to install on the phone.
 
-Grab the file for your platform from
-[Releases](https://github.com/frsaghna/zeiger/releases):
-
-| Platform | File |
-| --- | --- |
-| Linux x86_64 | `zeiger-linux-x86_64` |
-| Windows x86_64 | `zeiger-windows-x86_64.exe` |
-| macOS Apple Silicon | `zeiger-macos-arm64` |
-| macOS Intel | `zeiger-macos-x86_64` |
+### Arch Linux (AUR)
 
 ```sh
-chmod +x zeiger-linux-x86_64
-./zeiger-linux-x86_64
+yay -S zeiger-bin   # or: paru -S zeiger-bin
+zeiger
 ```
 
-One file, nothing else to install. Put it somewhere on your `PATH` as
-`zeiger` if you want the bare command:
-
-```sh
-install -m755 zeiger-linux-x86_64 ~/.local/bin/zeiger
-```
+Binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
 
 ### macOS (Homebrew)
 
@@ -154,12 +147,25 @@ Tap: [frsaghna/homebrew-zeiger](https://github.com/frsaghna/homebrew-zeiger).
 Installs the release binary as bare `zeiger` on your `PATH`. macOS wants
 the Accessibility permission below for input injection.
 
-### Arch Linux (AUR)
+### Windows and other Linux
 
-Binary package: [aur.archlinux.org/packages/zeiger-bin](https://aur.archlinux.org/packages/zeiger-bin)
+Download one file from
+[Releases](https://github.com/frsaghna/zeiger/releases) and run it.
+No installer, nothing else to install.
+
+| Platform | File |
+| --- | --- |
+| Windows x86_64 | `zeiger-windows-x86_64.exe` |
+| Linux x86_64 | `zeiger-linux-x86_64` |
+| macOS Apple Silicon | `zeiger-macos-arm64` |
+| macOS Intel | `zeiger-macos-x86_64` |
+
+On Linux, make it executable and put it on your `PATH` as `zeiger`
+if you want the bare command:
 
 ```sh
-yay -S zeiger-bin   # or: paru -S zeiger-bin
+chmod +x zeiger-linux-x86_64
+install -m755 zeiger-linux-x86_64 ~/.local/bin/zeiger
 zeiger
 ```
 
@@ -526,13 +532,13 @@ layout-independent on Windows/macOS).
    version of the same idea.)
 2. ~~macOS (`CoreGraphics`) injection backend.~~ Landed in 0.9.0
    (Windows `SendInput` in 0.8.0), Homebrew tap included.
-3. ~~Autostart + opt-in persistent token.~~ Landed unreleased after
-   0.10.0: `zeiger autostart` (systemd user unit / LaunchAgent /
+3. ~~Autostart + opt-in persistent token.~~ Landed in 0.11.0:
+   `zeiger autostart` (systemd user unit / LaunchAgent /
    Windows Startup) with a stored `0600` token; random-per-run stays
    the default. Remaining packaging: winget (the crates.io name
    `zeiger` is already taken, so no `cargo install zeiger`). AUR and
    Homebrew already ship.
-4. ~~mDNS (`zeiger.local`).~~ Landed unreleased after 0.10.0:
+4. ~~mDNS (`zeiger.local`).~~ Landed in 0.11.0:
    hand-rolled responder, bookmark URL survives network changes,
    QR stays the way in (scanning is the elegance; typing an IP by
    hand is worse). No skip-the-QR pairing flow.
